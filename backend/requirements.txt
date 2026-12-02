@@ -7,3 +7,5 @@ pydantic-settings
 pgvector
 bcrypt
 pytest
+PyJWT>=2.8
+redis>=5.0

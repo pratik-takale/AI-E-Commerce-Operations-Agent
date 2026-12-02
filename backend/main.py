@@ -1,33 +1,37 @@
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, chat, inventory, orders, products
+from app.api.routes import auth, chat, inventory, orders, products, support
 from app.config import settings
 from app.database import get_db
+from app.redis_client import get_redis
 
-# Swagger 
 tags_metadata = [
-    {"name": "Health", "description": "Server and database "},
-    {"name": "Auth", "description": "Login and registration"},
-    {"name": "Products", "description": "Products and search"},
-    {"name": "Inventory", "description": "Stock  update"},
-    {"name": "Orders", "description": "Orders  tracking"},
-    {"name": "Chat", "description": "AI agents"},
+    {"name": "Health", "description": "Check that the server, database and Redis are running"},
+    {"name": "Auth", "description": "Registration, login and current user"},
+    {"name": "Products", "description": "Product list, search and admin management"},
+    {"name": "Inventory", "description": "Stock check and admin stock update"},
+    {"name": "Orders", "description": "Orders, status and cancellation"},
+    {"name": "Chat", "description": "Chat sessions stored in Redis"},
+    {"name": "Support", "description": "Support Agent, tickets and ticket workflow"},
 ]
 
 app = FastAPI(
     title=settings.APP_NAME,
     description="AI-powered e-commerce operations platform with specialized agents. "
-                "All sample records are DEMO data.",
+                "All sample records are DEMO data. "
+                "Use the Authorize button and paste the token from /auth/login.",
     version=settings.APP_VERSION,
     openapi_tags=tags_metadata,
-    docs_url="/docs",     # Swagger UI
-    redoc_url="/redoc",   # ReDoc
+    docs_url="/docs",
+    redoc_url="/redoc",
 )
 
-# React frontend communication backend 
+# Allow the React frontend to call this backend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -37,12 +41,28 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RedisError)
+async def redis_unavailable_handler(request: Request, exc: RedisError):
+    """If Redis is down, return a clear 503 instead of a crash."""
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": {
+                "code": "REDIS_UNAVAILABLE",
+                "message": "Session store is temporarily unavailable. Please try again.",
+            }
+        },
+    )
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse(url="/docs")
+
+
 @app.get("/health", tags=["Health"])
 def health_check():
-    return {
-        "status": "healthy",
-        "service": "AI E-Commerce Agent",
-    }
+    return {"status": "healthy", "service": "AI E-Commerce Agent"}
 
 
 @app.get("/health/db", tags=["Health"])
@@ -51,6 +71,11 @@ def health_check_db(db: Session = Depends(get_db)):
     return {"status": "healthy", "database": "connected"}
 
 
+@app.get("/health/redis", tags=["Health"])
+def health_check_redis():
+    get_redis().ping()
+    return {"status": "healthy", "redis": "connected"}
+
 
 PREFIX = "/api/v1"
 app.include_router(auth.router, prefix=f"{PREFIX}/auth", tags=["Auth"])
@@ -58,3 +83,4 @@ app.include_router(products.router, prefix=f"{PREFIX}/products", tags=["Products
 app.include_router(inventory.router, prefix=f"{PREFIX}/inventory", tags=["Inventory"])
 app.include_router(orders.router, prefix=f"{PREFIX}/orders", tags=["Orders"])
 app.include_router(chat.router, prefix=f"{PREFIX}/chat", tags=["Chat"])
+app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
