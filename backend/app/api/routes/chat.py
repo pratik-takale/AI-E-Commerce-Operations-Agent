@@ -1,23 +1,21 @@
 from fastapi import APIRouter, Depends, Path, Response, status
+from sqlalchemy.orm import Session
 
+from app.agents import orchestrator
 from app.api.deps import get_current_user, rate_limit_user
 from app.config import settings
+from app.database import get_db
 from app.models import User
-from app.schemas.chat import SESSION_ID_PATTERN, ChatReply, ChatRequest, HistoryOut
+from app.schemas.chat import SESSION_ID_PATTERN, ChatReply, ChatRequest, HistoryOut, StepOut
 from app.services import session_service
 
 router = APIRouter()
 
-# Temporary reply until the AI agents are connected in a later phase
-PLACEHOLDER_REPLY = (
-    "Thanks for your message. The AI agents are not connected yet, "
-    "so I cannot answer this right now."
-)
 
-
-@router.post("/message", response_model=ChatReply, summary="Send a chat message")
+@router.post("/message", response_model=ChatReply, summary="Send a chat message to the agents")
 def send_message(
     body: ChatRequest,
+    db: Session = Depends(get_db),
     user: User = Depends(rate_limit_user("chat", settings.CHAT_RATE_LIMIT_PER_MINUTE)),
 ):
     if body.session_id is None:
@@ -27,12 +25,29 @@ def send_message(
         session_service.require_session(session_id, user.id)
 
     session_service.add_message(session_id, "user", body.message)
-    session_service.add_message(session_id, "assistant", PLACEHOLDER_REPLY, agent="none")
+
+    result = orchestrator.handle_message(db, user, session_id, body.message)
+
+    session_service.add_message(session_id, "assistant", result.reply, agent=result.agent_used)
 
     return ChatReply(
         session_id=session_id,
-        reply=PLACEHOLDER_REPLY,
-        agent_used="none",
+        reply=result.reply,
+        agent_used=result.agent_used,
+        intents=result.intents,
+        steps=[
+            StepOut(
+                agent=s.agent,
+                intent=s.intent,
+                status=s.status.value,
+                message=s.message,
+                data=s.data,
+                latency_ms=s.latency_ms,
+            )
+            for s in result.steps
+        ],
+        requires_confirmation=result.requires_confirmation,
+        notes=result.notes,
         expires_in_seconds=settings.SESSION_TTL_SECONDS,
     )
 

@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-
+from typing import Any
 SESSION_ID_PATTERN = r"^[a-f0-9]{32}$"
 
 
@@ -26,12 +26,24 @@ class ChatRequest(BaseModel):
     )
 
 
+class StepOut(BaseModel):
+    agent: str
+    intent: str
+    status: str
+    message: str
+    data: dict[str, Any] = {}
+    latency_ms: int = 0
+
+
 class ChatReply(BaseModel):
     session_id: str
     reply: str
     agent_used: str
+    intents: list[str] = []
+    steps: list[StepOut] = []
+    requires_confirmation: bool = False
+    notes: list[str] = []
     expires_in_seconds: int
-
 
 class HistoryMessage(BaseModel):
     role: str
