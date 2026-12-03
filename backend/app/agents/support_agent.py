@@ -1,11 +1,11 @@
 """Support Agent: understands a customer message and creates tickets, cancels orders,
 reports ticket status or answers FAQs. Rule-based for now; an LLM classifier can replace
 classify_intent() later without changing the rest."""
+
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Order, User
-from app.repositories import ticket_repository
 from app.schemas.order import CancelRequest
 from app.schemas.support import SupportReply, TicketOut
 from app.services import order_service, support_service
@@ -13,6 +13,11 @@ from app.utils.faq import match_faq
 from app.utils.support_rules import (
     Intent, classify_intent, classify_priority, extract_order_id, extract_ticket_id,
 )
+from app.agents.base import AgentContext, AgentResult, AgentStatus, build_result
+from app.repositories import order_repository, ticket_repository
+from app.utils.intent_rules import Intent as ChatIntent
+from app.utils.order_status import CancellationDecision, OrderStatus, cancellation_decision
+
 
 UNKNOWN_MESSAGE = (
     "I can help with complaints, returns, cancellations, ticket status and common questions. "
@@ -29,32 +34,49 @@ def _error_message(exc: HTTPException) -> str:
 
 def handle_message(db: Session, user: User, message: str, order_id: int | None = None) -> SupportReply:
     intent = classify_intent(message)
+
     if order_id is None:
         order_id = extract_order_id(message)
 
     try:
         if intent == Intent.COMPLAINT:
             return _handle_ticket(db, user, "complaint", intent, message, order_id)
+
         if intent == Intent.RETURN_PRODUCT:
             return _handle_ticket(db, user, "return", intent, message, order_id)
+
         if intent == Intent.CANCEL_ORDER:
             return _handle_cancel(db, user, intent, message, order_id)
+
         if intent == Intent.TICKET_STATUS:
             return _handle_status(db, user, intent, message)
+
         if intent == Intent.FAQ:
             return _handle_faq(intent, message)
+
     except HTTPException as exc:
         # Business errors become a friendly reply. Real server errors still surface.
         if exc.status_code >= 500:
             raise
-        return SupportReply(intent=intent.value, message=_error_message(exc), order_id=order_id)
 
-    return SupportReply(intent=Intent.UNKNOWN.value, message=UNKNOWN_MESSAGE, needs_info=["details"])
+        return SupportReply(
+            intent=intent.value,
+            message=_error_message(exc),
+            order_id=order_id,
+            ok=False,
+        )
+
+    return SupportReply(
+        intent=Intent.UNKNOWN.value,
+        message=UNKNOWN_MESSAGE,
+        needs_info=["details"],
+    )
 
 
 def _handle_ticket(
     db: Session, user: User, ticket_type: str, intent: Intent, message: str, order_id: int | None
 ) -> SupportReply:
+
     if ticket_type == "return" and order_id is None:
         return SupportReply(
             intent=intent.value,
@@ -67,6 +89,7 @@ def _handle_ticket(
     ticket, created = support_service.create_ticket(db, user, ticket_type, message, order_id)
 
     next_step = f"Your ticket number is #{ticket.id}. Our team will review it and update the status."
+
     if ticket.order_id is None and ticket_type == "complaint":
         next_step += " Tip: include your order number next time so we can investigate faster."
 
@@ -85,6 +108,7 @@ def _handle_ticket(
 def _handle_cancel(
     db: Session, user: User, intent: Intent, message: str, order_id: int | None
 ) -> SupportReply:
+
     if order_id is None:
         return SupportReply(
             intent=intent.value,
@@ -107,11 +131,14 @@ def _handle_cancel(
 
     # Needs approval: a cancellation ticket was created, so classify its priority
     ticket = ticket_repository.get_by_id(db, result.ticket_id) if result.ticket_id else None
+
     if ticket:
         order = db.get(Order, order_id)
+
         ticket.priority = classify_priority(
             message, "cancellation", float(order.total_amount) if order else None
         )
+
         db.commit()
         db.refresh(ticket)
 
@@ -133,12 +160,15 @@ def _handle_status(db: Session, user: User, intent: Intent, message: str) -> Sup
 
     if ticket_id is not None:
         ticket = support_service.get_ticket_for_user(db, ticket_id, user)
+
         text = (
             f"Ticket #{ticket.id} ({ticket.ticket_type}) is {ticket.status.replace('_', ' ')}. "
             f"Priority: {ticket.priority}."
         )
+
         if ticket.admin_reply:
             text += f" Latest reply from support: {ticket.admin_reply}"
+
         return SupportReply(
             intent=intent.value,
             message=text,
@@ -151,8 +181,13 @@ def _handle_status(db: Session, user: User, intent: Intent, message: str) -> Sup
         )
 
     recent = support_service.list_user_tickets(db, user, None, 1, 5)
+
     if recent.total == 0:
-        return SupportReply(intent=intent.value, message="You have no support tickets yet.")
+        return SupportReply(
+            intent=intent.value,
+            message="You have no support tickets yet.",
+        )
+
     return SupportReply(
         intent=intent.value,
         message=f"You have {recent.total} ticket(s). Here are the latest {len(recent.items)}.",
@@ -163,6 +198,108 @@ def _handle_status(db: Session, user: User, intent: Intent, message: str) -> Sup
 
 def _handle_faq(intent: Intent, message: str) -> SupportReply:
     entry = match_faq(message)
+
     if entry is None:
-        return SupportReply(intent=Intent.UNKNOWN.value, message=UNKNOWN_MESSAGE, needs_info=["details"])
-    return SupportReply(intent=intent.value, message=entry.answer)
+        return SupportReply(
+            intent=Intent.UNKNOWN.value,
+            message=UNKNOWN_MESSAGE,
+            needs_info=["details"],
+        )
+
+    return SupportReply(
+        intent=intent.value,
+        message=entry.answer,
+    )
+# ---------- Orchestrator entry point ----------
+
+AGENT = "support"
+
+
+def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+    """Entry point used by the orchestrator."""
+    if ctx.intent == ChatIntent.CONFIRM:
+        return _confirm_cancel(db, user, ctx)
+    if ctx.intent == ChatIntent.ORDER_CANCEL:
+        return _prepare_cancel(db, user, ctx)
+    reply = handle_message(db, user, ctx.text, ctx.entities.order_id)
+    return _to_result(ctx, reply)
+
+
+def _to_result(ctx: AgentContext, reply: SupportReply) -> AgentResult:
+    if not reply.ok:
+        status = AgentStatus.REJECTED
+    elif reply.needs_info:
+        status = AgentStatus.NEEDS_INFO
+    else:
+        status = AgentStatus.SUCCESS
+    message = f"{reply.message} {reply.next_step}" if reply.next_step else reply.message
+    data = reply.model_dump(mode="json", exclude_none=True, exclude={"message", "next_step", "ok", "intent"})
+    data["support_intent"] = reply.intent
+    return build_result(AGENT, ctx, status, message, data=data, needs_info=list(reply.needs_info))
+
+
+def _prepare_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+    """Check ownership and cancellation rules first, then ask the user to confirm."""
+    order_id = ctx.entities.order_id
+    if order_id is None:
+        return build_result(
+            AGENT, ctx, AgentStatus.NEEDS_INFO,
+            "Which order would you like to cancel? Please send the order number, "
+            "for example: cancel order #12",
+            needs_info=["order_id"],
+        )
+
+    # A foreign order raises 404 "Order not found" here
+    order = order_service.get_order_for_user(db, order_id, user)
+    current = OrderStatus(order.status)
+
+    if current == OrderStatus.CANCELLED:
+        return build_result(AGENT, ctx, AgentStatus.REJECTED, f"Order #{order_id} is already cancelled.")
+
+    decision = cancellation_decision(current)
+    if decision == CancellationDecision.NOT_ALLOWED:
+        return build_result(
+            AGENT, ctx, AgentStatus.REJECTED,
+            f"Order #{order_id} is already delivered, so it cannot be cancelled. "
+            f"You can ask for a return instead, for example: return order #{order_id}",
+        )
+
+    if decision == CancellationDecision.NEEDS_APPROVAL:
+        if order_repository.find_pending_cancellation(db, order_id):
+            return build_result(
+                AGENT, ctx, AgentStatus.REJECTED,
+                f"A cancellation request for order #{order_id} is already waiting for approval.",
+            )
+        message = (
+            f"Order #{order_id} is {current.value}, so it cannot be cancelled immediately. "
+            "I can send a cancellation request to our team for approval. "
+            "Reply 'confirm' to send the request or 'no' to keep the order."
+        )
+    else:
+        message = (
+            f"Order #{order_id} is {current.value} and can be cancelled right away; the items go back to stock. "
+            "Reply 'confirm' to cancel it or 'no' to keep the order."
+        )
+
+    pending = {"type": "cancel_order", "order_id": order_id, "message": ctx.text[:500]}
+    data = {"order_id": order_id, "order_status": current.value, "user_id": order.user_id}
+    return build_result(
+        AGENT, ctx, AgentStatus.NEEDS_CONFIRMATION, message, data=data, pending_action=pending
+    )
+
+
+def _confirm_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+    pending = ctx.pending or {}
+    order_id = pending.get("order_id")
+    if not isinstance(order_id, int):
+        return build_result(
+            AGENT, ctx, AgentStatus.REJECTED, "This confirmation is no longer valid. Please ask again."
+        )
+    try:
+        # order_service.cancel_order checks ownership and status again inside a transaction
+        reply = _handle_cancel(db, user, Intent.CANCEL_ORDER, pending.get("message") or "cancel", order_id)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            raise
+        return build_result(AGENT, ctx, AgentStatus.REJECTED, _error_message(exc))
+    return _to_result(ctx, reply)

@@ -100,3 +100,4 @@ class SupportReply(BaseModel):
     action_result: str | None = None      # "cancelled" or "pending_approval" for cancellations
     needs_info: list[str] = []            # for example ["order_id"]
     tickets: list[TicketOut] = []
+    ok: bool = True                       # false when the request was refused by a rule
