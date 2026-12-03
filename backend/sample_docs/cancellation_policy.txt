@@ -1,0 +1,38 @@
+[DEMO POLICY - FOR PROJECT TESTING ONLY]
+
+ORDER CANCELLATION POLICY
+Version: 1.0
+
+1. Pending and Confirmed Orders
+
+Orders with pending or confirmed status can be cancelled immediately, subject to customer confirmation.
+
+Reserved inventory is restored after successful cancellation.
+
+2. Processing and Shipped Orders
+
+Orders with processing or shipped status require approval from the operations team before cancellation.
+
+A cancellation support ticket is generated for review.
+
+3. Delivered Orders
+
+Delivered orders cannot be cancelled. Customers may request a return under the Return Policy.
+
+4. Duplicate Cancellation
+
+An already cancelled order cannot be cancelled again. Duplicate pending cancellation requests are not permitted.
+
+5. Customer Verification
+
+Customers can cancel only orders belonging to their own account.
+
+6. Confirmation Requirement
+
+The AI assistant displays cancellation details and requires customer confirmation before performing the cancellation.
+
+Pending confirmations expire after 5 minutes.
+
+7. Refunds
+
+Approved cancellations are handled according to the Refund Policy.

@@ -1,0 +1,38 @@
+[DEMO POLICY - FOR PROJECT TESTING ONLY]
+
+SHIPPING AND DELIVERY POLICY
+Version: 1.0
+
+1. Order Processing
+
+Confirmed orders are normally processed within 1 business day.
+
+2. Delivery Timeline
+
+Standard delivery takes 3 to 7 business days after order confirmation. Delivery timelines may vary depending on location, product availability and logistics conditions.
+
+3. Shipping Charges
+
+Shipping is free for orders of ₹1,000 or more. A shipping charge of ₹49 applies to orders below ₹1,000.
+
+4. Delivery Coverage
+
+Delivery is available to supported PIN codes across India. Express delivery is currently unavailable.
+
+5. Order Tracking
+
+Customers can track their orders through the AI assistant by providing their order number.
+
+Example: Track order #12.
+
+6. Delivery Delays
+
+Customers experiencing delivery delays can raise a support ticket. The support team will review the shipment status.
+
+7. Failed Delivery
+
+If delivery fails due to an incorrect address or customer unavailability, another delivery attempt may be arranged.
+
+8. Address Changes
+
+Delivery address changes are subject to approval and are available only before shipment.

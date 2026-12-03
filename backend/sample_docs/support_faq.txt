@@ -1,0 +1,31 @@
+[DEMO FAQ - FOR PROJECT TESTING ONLY]
+
+CUSTOMER SUPPORT FAQ
+Version: 1.0
+
+Q: How can I contact customer support?
+A: Describe your issue in the AI chat assistant. The assistant can create a support ticket.
+
+Q: How long does customer support take to respond?
+A: Our demo support team targets an initial response within 24 hours on business days.
+
+Q: How can I track my support ticket?
+A: Provide your ticket number to the assistant and request its current status.
+
+Q: How can I track my order?
+A: Ask the assistant to track your order using your order number.
+
+Q: Can I change my delivery address?
+A: Address changes can be requested before shipment by raising a support ticket.
+
+Q: Do laptops and smartphones have a warranty?
+A: Eligible demo laptops and smartphones include a 1-year manufacturer warranty.
+
+Q: What should I do if my complaint is unresolved?
+A: Request escalation of your existing support ticket to the operations team.
+
+Q: Can the assistant approve my refund?
+A: The assistant can provide policy information and assist with requests. Final refund approval requires the appropriate authorised workflow.
+
+Q: Does this store process real payments?
+A: No. This is a demonstration application and all payment operations are simulated.

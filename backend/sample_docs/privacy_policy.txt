@@ -1,0 +1,34 @@
+[DEMO POLICY - FOR PROJECT TESTING ONLY]
+
+DATA PRIVACY AND SECURITY POLICY
+Version: 1.0
+
+1. Data Collection
+
+The application uses account information, order details, delivery addresses, support tickets and conversation information to provide e-commerce assistance.
+
+2. Data Usage
+
+Information is used for authentication, order processing, customer support and conversation context.
+
+3. Access Control
+
+Customers can access only their own protected order and account information.
+
+Authorised administrators have role-based access to operational information.
+
+4. Conversation Security
+
+Conversation sessions are managed using Redis. Authentication and session ownership are verified before protected information is accessed.
+
+5. Sensitive Information
+
+Customers should not provide passwords, OTPs, payment credentials or unnecessary sensitive personal information in chat.
+
+6. Knowledge Base Security
+
+Only approved documents should be added to the RAG knowledge base. Private customer records and authentication credentials must not be included.
+
+7. Demonstration Disclaimer
+
+This document describes intended privacy and security practices for a demonstration project. It is not a legally approved production privacy policy.

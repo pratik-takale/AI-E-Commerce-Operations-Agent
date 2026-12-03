@@ -17,7 +17,7 @@ from app.agents.base import AgentContext, AgentResult, AgentStatus, build_result
 from app.repositories import order_repository, ticket_repository
 from app.utils.intent_rules import Intent as ChatIntent
 from app.utils.order_status import CancellationDecision, OrderStatus, cancellation_decision
-
+from app.services import rag_service
 
 UNKNOWN_MESSAGE = (
     "I can help with complaints, returns, cancellations, ticket status and common questions. "
@@ -221,6 +221,8 @@ def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
         return _confirm_cancel(db, user, ctx)
     if ctx.intent == ChatIntent.ORDER_CANCEL:
         return _prepare_cancel(db, user, ctx)
+    if ctx.intent == ChatIntent.FAQ:
+        return _answer_faq(db, ctx)
     reply = handle_message(db, user, ctx.text, ctx.entities.order_id)
     return _to_result(ctx, reply)
 
@@ -303,3 +305,22 @@ def _confirm_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:
             raise
         return build_result(AGENT, ctx, AgentStatus.REJECTED, _error_message(exc))
     return _to_result(ctx, reply)
+def _answer_faq(db: Session, ctx: AgentContext) -> AgentResult:
+    """Answer from the uploaded documents first; fall back to the built-in FAQ."""
+    answer = rag_service.answer(db, ctx.text)
+    if answer.found:
+        return build_result(
+            AGENT, ctx, AgentStatus.SUCCESS, answer.message,
+            data={"sources": answer.sources, "mode": answer.mode},
+        )
+
+    entry = match_faq(ctx.text)
+    if entry:
+        return build_result(
+            AGENT, ctx, AgentStatus.SUCCESS, entry.answer,
+            data={"sources": [], "mode": "builtin_faq"},
+        )
+    return build_result(
+        AGENT, ctx, AgentStatus.SUCCESS, answer.message,
+        data={"sources": [], "mode": answer.mode},
+    )

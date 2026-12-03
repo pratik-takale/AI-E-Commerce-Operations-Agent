@@ -3,7 +3,7 @@ from datetime import datetime
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, Integer,
-    Numeric, String, Text, func,
+    Numeric, String, Text, func,UniqueConstraint
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -125,13 +125,38 @@ class SupportTicket(Base):
     )
 
 
+# Vector size produced by the embedding model.
+EMBEDDING_DIM = 384
+
+
 class Document(Base):
+    """One row is one chunk of an uploaded document."""
+
     __tablename__ = "documents"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "doc_id",
+            "chunk_index",
+            name="uq_documents_doc_chunk"
+        ),
+    )
+
     id: Mapped[int] = mapped_column(primary_key=True)
+    doc_id: Mapped[str] = mapped_column(String(36), index=True)
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(String(50), default="policy")  # product | faq | policy
-    # 1536 = OpenAI text-embedding-3-small. Embedding model बदलल्यास हा आकडा बदला.
-    embedding = mapped_column(Vector(1536), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    source: Mapped[str] = mapped_column(String(50), default="policy")
+    filename: Mapped[str | None] = mapped_column(String(255))
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    chunk_index: Mapped[int] = mapped_column(Integer, default=0)
+    file_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100))
+    embedding = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
+    uploaded_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )

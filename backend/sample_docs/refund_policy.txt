@@ -1,0 +1,36 @@
+[DEMO POLICY - FOR PROJECT TESTING ONLY]
+
+REFUND POLICY
+Version: 1.0
+
+1. Refund Eligibility
+
+Customers may request a refund for eligible returned products, approved cancellations, damaged products or incorrect deliveries.
+
+Refund requests are subject to order verification and applicable consumer rights.
+
+2. Refund Processing
+
+For returned products, refund processing begins after the product reaches the warehouse and passes inspection.
+
+Approved refunds are processed within 5 to 7 business days.
+
+3. Refund Methods
+
+Prepaid orders are refunded to the original payment method. Cash on delivery orders may be refunded through verified bank transfer.
+
+4. Shipping Charges
+
+Shipping charges are refunded when the return is caused by a damaged, defective or incorrect product.
+
+5. Cancellation Refunds
+
+Orders cancelled before shipment are eligible for a full refund within 3 to 5 business days, where payment has been collected.
+
+6. Refund Delays and Rejections
+
+Customers can raise a support ticket if their refund is delayed or rejected. The support team will provide the reason and available next steps.
+
+7. Demo Payment Disclaimer
+
+This application does not process real financial transactions. All refund operations are simulated.

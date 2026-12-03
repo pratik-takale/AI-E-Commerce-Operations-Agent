@@ -493,39 +493,45 @@ cancelled are final.
 - 401 = not authenticated, 403 = authenticated but not allowed, 429 = rate limited
 - Chat: `POST /chat/message`, `GET /chat/sessions/{id}/history`, `DELETE /chat/sessions/{id}`
 - Rate limits: auth 5/min per IP, chat 20/min per user
+
 ## Support Agent
 
 Support endpoints live under `/api/v1/support` (they replace the earlier `/complaints` idea).
 Tickets are stored in `support_tickets` with `ticket_type` = complaint | return | cancellation.
 
-| Method | Path | Auth | Purpose |
-|--------|------|------|---------|
-| POST | `/support/message` | User | Natural language message to the Support Agent |
-| POST | `/support/tickets` | User | Create a complaint or return ticket |
-| GET | `/support/tickets` | User | My tickets |
-| GET | `/support/tickets/{id}` | User (own) | Ticket status |
-| GET | `/support/admin/tickets` | Admin | Work queue (high priority first) |
-| PATCH | `/support/admin/tickets/{id}` | Admin | Update status, priority, reply |
+| Method | Path                          | Auth       | Purpose                                       |
+| ------ | ----------------------------- | ---------- | --------------------------------------------- |
+| POST   | `/support/message`            | User       | Natural language message to the Support Agent |
+| POST   | `/support/tickets`            | User       | Create a complaint or return ticket           |
+| GET    | `/support/tickets`            | User       | My tickets                                    |
+| GET    | `/support/tickets/{id}`       | User (own) | Ticket status                                 |
+| GET    | `/support/admin/tickets`      | Admin      | Work queue (high priority first)              |
+| PATCH  | `/support/admin/tickets/{id}` | Admin      | Update status, priority, reply                |
 
 ### Agent intents
+
 complaint, return_product, cancel_order, ticket_status, faq, unknown.
 Questions ("how do I cancel...") get an FAQ answer and never trigger an action.
 
 ### Priority rules
+
 - High: damaged, broken, wrong item, not arrived/received, fraud, double charge, urgent,
   or a complaint about an order of 50000 or more.
 - Low: feedback and suggestions. Medium: everything else.
 
 ### Ticket workflow
+
 open -> in_progress -> resolved -> closed. Resolved and rejected tickets need an admin reply.
 Resolved tickets cannot be reopened. Cancellation tickets start as pending_approval and are
 approved by cancelling the order (status update), or rejected through the ticket endpoint.
 
 ### Automation
+
 - Priority is classified automatically.
 - One active ticket per customer, order and ticket type (duplicates return the existing ticket).
 - Returns are accepted only for delivered orders.
 - Cancellation uses the same rules as `POST /orders/{id}/cancel`.
+
 ## : Orchestrator
 
 `POST /api/v1/chat/message` now runs the orchestrator.
@@ -535,14 +541,15 @@ Response fields: `reply`, `agent_used` (for example `inventory+order`), `intents
 
 Step statuses: success, needs_info, needs_confirmation, rejected, error, timeout, skipped.
 
-| Intent | Agent |
-|--------|-------|
-| product_search | Product |
-| stock_check | Inventory |
-| order_create, order_track | Order |
-| order_cancel, complaint, return_request, ticket_status, faq | Support |
+| Intent                                                      | Agent     |
+| ----------------------------------------------------------- | --------- |
+| product_search                                              | Product   |
+| stock_check                                                 | Inventory |
+| order_create, order_track                                   | Order     |
+| order_cancel, complaint, return_request, ticket_status, faq | Support   |
 
 Rules:
+
 - One message can contain up to 3 intents; they run in message order.
 - Placing and cancelling orders need confirmation: the agent validates permission,
   ownership, stock and cancellation rules, shows a summary, and runs only after the user
@@ -551,3 +558,19 @@ Rules:
 - Each agent runs with a timeout (`AGENT_TIMEOUT_SECONDS`) in its own database session.
 - Every agent result is validated before it is returned.
 - Unknown messages get a help reply; a message with only a product name shows product details.
+
+## RAG
+
+| Method | Path                  | Auth  | Purpose                                                |
+| ------ | --------------------- | ----- | ------------------------------------------------------ |
+| POST   | `/documents/upload`   | Admin | Upload PDF, TXT or MD (multipart: file, title, source) |
+| GET    | `/documents`          | Admin | List documents with chunk counts                       |
+| DELETE | `/documents/{doc_id}` | Admin | Delete a document and its chunks                       |
+| POST   | `/documents/search`   | Admin | Raw semantic search with similarity scores (debugging) |
+| POST   | `/documents/ask`      | User  | Answer a question from the documents, with sources     |
+
+Chat: FAQ questions (for example "What is your return policy?") are answered from the documents
+by the Support Agent. Step data contains `sources` and `mode`.
+
+Upload limits: 5 MB, 100 PDF pages, 400 chunks. Duplicate files (same SHA-256) return 409.
+Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not_found`, `unavailable`, `disabled`.

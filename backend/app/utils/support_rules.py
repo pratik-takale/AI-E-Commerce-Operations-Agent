@@ -67,6 +67,14 @@ TICKET_WORD_RE = re.compile(r"\bticket\b")
 STATUS_WORDS = ["status", "check", "update", "track", "progress", "resolved", "what happened", "any news"]
 MY_TICKETS_PHRASES = ["my tickets", "my complaints", "my requests"]
 
+
+# Questions about these topics are answered from the policy documents (RAG)
+POLICY_QUESTION_RE = re.compile(
+    r"\b(?:policy|policies|warranty|guarantee|manual|terms)\b"
+    r"|\b(?:request|get|claim|ask for)\s+(?:a\s+)?refund\b"
+    r"|\bshipping\s+(?:charges?|fees?|costs?)\b"
+)
+
 # Questions starting with these words are informational: answer them, never perform actions
 STRONG_QUESTION_WORDS = {"how", "what", "when", "where", "why", "which", "who", "is", "are", "will", "does", "do"}
 SOFT_QUESTION_WORDS = {"can", "could", "would"}
@@ -140,9 +148,8 @@ def classify_intent(text: str) -> Intent:
     # 2) Questions get an FAQ answer instead of an action
     has_order_ref = extract_order_id(t) is not None
     if _is_informational(t, has_order_ref) and not has_high_priority_words(t):
-        if match_faq(t):
-            return Intent.FAQ
-
+            if match_faq(t) or POLICY_QUESTION_RE.search(t):
+                 return Intent.FAQ
     # 3) Actions and complaints
     if CANCEL_RE.search(t):
         return Intent.CANCEL_ORDER

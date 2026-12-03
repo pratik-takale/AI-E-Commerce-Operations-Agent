@@ -5,10 +5,14 @@ from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, chat, inventory, orders, products, support
+from app.api.routes import auth, chat, inventory, orders, products, support ,documents
 from app.config import settings
 from app.database import get_db
 from app.redis_client import get_redis
+import threading
+from contextlib import asynccontextmanager
+
+from app.services import embedding_service
 
 tags_metadata = [
     {"name": "Health", "description": "Check that the server, database and Redis are running"},
@@ -18,9 +22,15 @@ tags_metadata = [
     {"name": "Orders", "description": "Orders, status and cancellation"},
     {"name": "Chat", "description": "Chat sessions stored in Redis"},
     {"name": "Support", "description": "Support Agent, tickets and ticket workflow"},
+    {"name": "Documents", "description": "Upload company documents and search them (RAG)"},
 ]
-
-app = FastAPI(
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Load the embedding model in the background so the first question is fast
+    if settings.RAG_ENABLED and settings.EMBEDDING_PROVIDER == "local":
+        threading.Thread(target=embedding_service.warm_up, daemon=True).start()
+    yield
+app = FastAPI(lifespan=lifespan,
     title=settings.APP_NAME,
     description="AI-powered e-commerce operations platform with specialized agents. "
                 "All sample records are DEMO data. "
@@ -84,3 +94,4 @@ app.include_router(inventory.router, prefix=f"{PREFIX}/inventory", tags=["Invent
 app.include_router(orders.router, prefix=f"{PREFIX}/orders", tags=["Orders"])
 app.include_router(chat.router, prefix=f"{PREFIX}/chat", tags=["Chat"])
 app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
+app.include_router(documents.router, prefix=f"{PREFIX}/documents", tags=["Documents"])

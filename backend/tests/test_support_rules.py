@@ -43,3 +43,8 @@ def test_priority_rules():
     assert classify_priority("Just a suggestion about your website") == "low"
     assert classify_priority("Please cancel, this is urgent", "cancellation") == "high"
     assert classify_priority("The delivery was late", "complaint", 65000) == "high"
+def test_policy_questions_are_faq_not_complaints():
+    assert classify_intent("What is the refund policy?") == Intent.FAQ
+    assert classify_intent("How many days do customers have to request a refund?") == Intent.FAQ
+    assert classify_intent("What are the shipping charges?") == Intent.FAQ
+    assert classify_intent("I want a refund") == Intent.COMPLAINT

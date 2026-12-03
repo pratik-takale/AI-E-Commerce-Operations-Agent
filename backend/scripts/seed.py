@@ -8,8 +8,14 @@ import bcrypt
 
 from app.database import SessionLocal
 from app.models import (
-    Conversation, Document, Inventory, Message,
-    Order, OrderItem, Product, SupportTicket, User,
+    User,
+    Product,
+    Inventory,
+    Order,
+    OrderItem,
+    SupportTicket,
+    Conversation,
+    Message,
 )
 
 DEMO_NOTE = "[DEMO DATA] "
@@ -91,15 +97,7 @@ def seed():
         db.add(Message(conversation_id=conv.id, role="assistant",
                        content="[DEMO] Your order is on the way.", agent_used="order_tracking"))
 
-        # Documents for RAG (embeddings will be generated later)
-        db.add_all([
-            Document(title="Demo Return Policy", source="policy",
-                     content="[DEMO] Items can be returned within 7 days of delivery if unused."),
-            Document(title="Demo Cancellation Policy", source="policy",
-                     content="[DEMO] Orders can be cancelled before shipping. Shipped orders need admin approval."),
-            Document(title="Demo Warranty FAQ", source="faq",
-                     content="[DEMO] Laptops and smartphones include a 1-year manufacturer warranty."),
-        ])
+        
 
         db.commit()
         print("Demo data inserted successfully.")

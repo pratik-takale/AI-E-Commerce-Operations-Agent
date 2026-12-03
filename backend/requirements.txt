@@ -9,3 +9,10 @@ bcrypt
 pytest
 PyJWT>=2.8
 redis>=5.0
+pypdf>=4.0
+python-multipart>=0.0.9
+fastembed>=0.3
+anthropic>=0.40
+pypdf
+python-multipart
+fastembed

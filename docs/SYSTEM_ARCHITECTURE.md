@@ -237,3 +237,18 @@ flowchart TD
 
 The orchestrator is rule-based today. The same stages (parse, authorize, execute, validate,
 respond) map to LangGraph nodes when an LLM intent classifier is added.
+## 12. RAG Pipeline
+
+```mermaid
+flowchart LR
+  F[PDF/TXT upload] --> P[Extract + clean] --> C[Chunk 800/120] --> E[Embed 384 dims] --> D[(documents + pgvector)]
+  Q[Question] --> QE[Embed] --> S[Cosine search top 4] --> T{Score above threshold?}
+  D --> S
+  T -->|Yes| A[LLM or extractive answer + sources]
+  T -->|No| N[Not found]
+```
+
+- Embeddings: local fastembed model `BAAI/bge-small-en-v1.5` (384 dims); optional OpenAI with `dimensions=384`.
+- Index: HNSW with cosine distance. Each row stores the embedding model id; search compares only vectors of the same model.
+- Answers are grounded: below the similarity threshold, or when the LLM returns NOT_FOUND, the system says it does not know.
+- All uploaded documents are visible to customers through questions. Do not upload confidential files.

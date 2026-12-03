@@ -1,6 +1,6 @@
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
+from typing import Literal
 
 class Settings(BaseSettings):
     # App
@@ -29,6 +29,29 @@ class Settings(BaseSettings):
     PENDING_ACTION_TTL_SECONDS: int = 300
     MAX_PLAN_STEPS: int = 3
     MAX_CHAT_ORDER_QUANTITY: int = 10
+        # RAG: embeddings
+    RAG_ENABLED: bool = True
+    EMBEDDING_PROVIDER: Literal["local", "openai"] = "local"
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"      # 384 dimensions
+    EMBEDDING_CACHE_DIR: str = ".cache/fastembed"
+    OPENAI_API_KEY: str | None = None
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
+
+    # RAG: answer generation (optional; without a key the answer is extractive)
+    ANTHROPIC_API_KEY: str | None = None
+    LLM_MODEL: str = "claude-haiku-5-5"
+    LLM_TIMEOUT_SECONDS: int = 8
+
+    # RAG: retrieval and chunking
+    RAG_TOP_K: int = 4
+    RAG_MIN_SIMILARITY: float = 0.5        # calibrate with POST /documents/search (see Step 14)
+    RAG_CHUNK_CHARS: int = 800
+    RAG_CHUNK_OVERLAP: int = 120
+
+    # RAG: upload limits
+    MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024
+    MAX_PDF_PAGES: int = 100
+    MAX_CHUNKS_PER_DOCUMENT: int = 400
 
     # Allowed frontend origins (CORS), separated by commas
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

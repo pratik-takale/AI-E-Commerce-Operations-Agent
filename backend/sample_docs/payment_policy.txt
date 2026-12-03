@@ -1,0 +1,30 @@
+[DEMO POLICY - FOR PROJECT TESTING ONLY]
+
+PAYMENT AND BILLING POLICY
+Version: 1.0
+
+1. Demonstration Payments
+
+This application is an AI-powered e-commerce demonstration platform. It does not process real payments.
+
+2. Simulated Payment Methods
+
+The demo may represent payment methods such as UPI, debit cards, credit cards, net banking and cash on delivery.
+
+3. Order Amount
+
+Order amounts are calculated using product prices and quantities stored in the operational database.
+
+Additional charges must be disclosed before customer confirmation when supported by the application.
+
+4. Payment Security
+
+Customers must never share passwords, OTPs, card PINs, CVV numbers or complete card details with the AI assistant.
+
+5. Payment Issues
+
+Customers can create a support ticket for simulated payment failures, incorrect charges or billing-related complaints.
+
+6. Refunds
+
+Refund requests are governed by the Refund Policy. No actual money is transferred through this demo application.
