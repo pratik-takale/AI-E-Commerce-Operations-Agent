@@ -1,0 +1,295 @@
+"""Rule-based intent detection for the orchestrator. Pure Python: no database, no Redis."""
+import re
+from dataclasses import dataclass
+from enum import Enum
+
+from app.utils import support_rules
+
+
+class Intent(str, Enum):
+    PRODUCT_SEARCH = "product_search"
+    STOCK_CHECK = "stock_check"
+    ORDER_CREATE = "order_create"
+    ORDER_TRACK = "order_track"
+    ORDER_CANCEL = "order_cancel"
+    COMPLAINT = "complaint"
+    RETURN_REQUEST = "return_request"
+    TICKET_STATUS = "ticket_status"
+    FAQ = "faq"
+    CONFIRM = "confirm"
+    DECLINE = "decline"
+    UNKNOWN = "unknown"
+
+
+# Which agent handles which intent (CONFIRM is routed by the pending action type)
+AGENT_FOR_INTENT: dict[Intent, str] = {
+    Intent.PRODUCT_SEARCH: "product",
+    Intent.STOCK_CHECK: "inventory",
+    Intent.ORDER_CREATE: "order",
+    Intent.ORDER_TRACK: "order",
+    Intent.ORDER_CANCEL: "support",
+    Intent.COMPLAINT: "support",
+    Intent.RETURN_REQUEST: "support",
+    Intent.TICKET_STATUS: "support",
+    Intent.FAQ: "support",
+}
+
+# Actions that only a customer account may perform through chat
+CUSTOMER_ONLY_INTENTS = {
+    Intent.ORDER_CREATE, Intent.ORDER_CANCEL, Intent.COMPLAINT,
+    Intent.RETURN_REQUEST, Intent.CONFIRM,
+}
+# Intents that need a resolved product
+PRODUCT_INTENTS = {Intent.PRODUCT_SEARCH, Intent.STOCK_CHECK, Intent.ORDER_CREATE}
+# Sensitive steps are skipped when an earlier step failed
+SENSITIVE_INTENTS = {Intent.ORDER_CREATE, Intent.ORDER_CANCEL, Intent.CONFIRM}
+# Steps that change data (used for the timeout message)
+WRITE_INTENTS = {Intent.CONFIRM, Intent.COMPLAINT, Intent.RETURN_REQUEST}
+
+
+def is_allowed(role: str, intent: Intent) -> bool:
+    """Permission check that runs before any agent is executed."""
+    if intent in CUSTOMER_ONLY_INTENTS:
+        return role == "customer"
+    return role in ("customer", "admin")
+
+
+# ---------- Patterns ----------
+
+TRACK_RE = re.compile(
+    r"\btrack(?:ing)?\b"
+    r"|\bwhere(?:'s| is| are)?\s+(?:my\s+|the\s+)?(?:order|orders|package|parcel|delivery)\b"
+    r"|\border status\b|\bstatus of (?:my |the )?order\b|\bdelivery status\b|\bmy orders\b"
+    r"|\bwhen will (?:my|the) (?:order|package|parcel)\b"
+)
+
+CREATE_RE = re.compile(
+    r"\b(?:place|create|make|buy|purchase|book)\b"
+    r"|\border\s+(?:me\s+)?(?:a|an|the|some|\d+|one|two|three|four|five)\b"
+    r"|\b(?:want|would like|wish) to order\b"
+    r"|^order\s+(?!status\b|#|number\b|id\b|no\b)\w"
+)
+
+STOCK_RE = re.compile(
+    r"\b(?:in stock|out of stock|available|availability|stock|do you have|have you got|any left|remaining)\b"
+)
+
+SEARCH_RE = re.compile(
+    r"\b(?:show|find|search|looking for|look for|list|browse|recommend|suggest|compare|"
+    r"price|prices|cost|how much|under|below|above|less than|more than|upto|up to|cheaper|"
+    r"cheapest|budget|details|specs?|specifications?|tell me about|do you sell|products?|"
+    r"smartphones?|phones?|mobiles?|laptops?|notebooks?|headphones?|earphones?|earbuds?|"
+    r"watch(?:es)?|smartwatch(?:es)?|wearables?)\b"
+)
+
+# Questions that start with these words are informational, never an order request
+INFO_WORDS = {"how", "what", "why", "when", "which", "who"}
+
+CLAUSE_SPLIT_RE = re.compile(
+    r"[.;!?]+(?:\s+|$)|\s+(?:and then|and also|then|also|and)\s+|\n+", re.IGNORECASE
+)
+
+CONFIRM_PHRASES = {
+    "yes", "y", "yep", "yeah", "confirm", "confirmed", "yes confirm", "yes please",
+    "confirm order", "please confirm", "go ahead", "proceed", "place it",
+}
+DECLINE_PHRASES = {
+    "no", "n", "nope", "no thanks", "no thank you", "stop", "never mind", "nevermind",
+    "dont", "don't", "do not", "abort", "cancel", "cancel it", "not now",
+}
+
+
+@dataclass
+class PlannedStep:
+    intent: Intent
+    text: str
+
+
+@dataclass
+class ParsedMessage:
+    text: str                       # message without the delivery address part
+    plan: list[PlannedStep]
+    truncated: bool                 # more intents were found than MAX_PLAN_STEPS
+    order_id: int | None
+    quantity: int | None
+    shipping_address: str | None
+    category: str | None
+    min_price: float | None
+    max_price: float | None
+
+
+# ---------- Intent classification ----------
+
+def classify_clause(clause: str) -> Intent:
+    t = support_rules.normalize(clause)
+    if not t:
+        return Intent.UNKNOWN
+
+    # Support rules first: complaints, returns, ticket status and cancellations
+    support_intent = support_rules.classify_intent(t)
+    S = support_rules.Intent
+    if support_intent == S.COMPLAINT:
+        return Intent.COMPLAINT
+    if support_intent == S.RETURN_PRODUCT:
+        return Intent.RETURN_REQUEST
+    if support_intent == S.TICKET_STATUS:
+        return Intent.TICKET_STATUS
+    if support_intent == S.CANCEL_ORDER:
+        return Intent.ORDER_CANCEL
+
+    # Order tracking must win over the generic "track order" FAQ
+    if TRACK_RE.search(t):
+        return Intent.ORDER_TRACK
+    if support_intent == S.FAQ:
+        return Intent.FAQ
+
+    is_question = t.split()[0] in INFO_WORDS
+    if CREATE_RE.search(t) and not is_question:
+        return Intent.ORDER_CREATE
+    if STOCK_RE.search(t):
+        return Intent.STOCK_CHECK
+    if SEARCH_RE.search(t):
+        return Intent.PRODUCT_SEARCH
+    return Intent.UNKNOWN
+
+
+def split_clauses(text: str) -> list[str]:
+    parts = CLAUSE_SPLIT_RE.split(text)
+    return [p.strip(" ,") for p in parts if p and p.strip(" ,")]
+
+
+def plan_intents(text: str, max_steps: int = 3) -> tuple[list[PlannedStep], bool]:
+    """Split a message into clauses, classify each, and merge clauses with the same intent.
+    Returns (steps in message order, truncated)."""
+    merged: dict[Intent, list[str]] = {}
+    for clause in split_clauses(text):
+        intent = classify_clause(clause)
+        if intent != Intent.UNKNOWN:
+            merged.setdefault(intent, []).append(clause)
+    steps = [PlannedStep(intent, ". ".join(parts)) for intent, parts in merged.items()]
+    return steps[:max_steps], len(steps) > max_steps
+
+
+def detect_confirmation(text: str, has_pending: bool) -> str | None:
+    """Return 'confirm', 'decline' or None. Only exact short answers count, so a
+    sentence such as 'yes but change the quantity' is treated as a new request."""
+    t = re.sub(r"[^a-z' ]", " ", text.lower())
+    t = " ".join(t.split())
+    if t in CONFIRM_PHRASES:
+        return "confirm"
+    if t in DECLINE_PHRASES:
+        # A bare "cancel" without anything pending is the start of a cancel-order request
+        if has_pending or t not in {"cancel", "cancel it"}:
+            return "decline"
+    return None
+
+
+# ---------- Entity extraction ----------
+
+QTY_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+QTY_EXPLICIT_RE = re.compile(r"\b(?:quantity|qty)\s*(?:of|is|:)?\s*(\d{1,3})\b")
+QTY_UNIT_RE = re.compile(r"\b(\d{1,3})\s*(?:x|units?|pcs|pieces?)\b|\bx\s*(\d{1,3})\b")
+QTY_VERB_RE = re.compile(
+    r"\b(?:order|buy|purchase|get|want|need|book)\s+(?:me\s+)?(?:for\s+|of\s+)?"
+    r"(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\b"
+    r"(?!\s*(?:gb|tb|inch|mah|hours?|days?))"
+)
+
+
+def extract_quantity(text: str) -> int | None:
+    """Only explicit cues count ('order 2 iphones', 'x2', 'quantity 3'),
+    so the number in 'iPhone 16' is never read as a quantity."""
+    t = support_rules.normalize(text)
+    match = QTY_EXPLICIT_RE.search(t)
+    if match:
+        return int(match.group(1))
+    match = QTY_UNIT_RE.search(t)
+    if match:
+        return int(match.group(1) or match.group(2))
+    match = QTY_VERB_RE.search(t)
+    if match:
+        value = match.group(1)
+        return int(value) if value.isdigit() else QTY_WORDS[value]
+    return None
+
+
+ADDRESS_RE = re.compile(
+    r"\b(?:ship(?:ping)?|deliver(?:y)?|send)\s+(?:it\s+)?to\s*[:\-]?\s*(?P<addr>.+)$"
+    r"|\baddress\s*(?:is|:)\s*(?P<addr2>.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def split_address(text: str) -> tuple[str, str | None]:
+    """Cut a delivery address ('ship to ...') off the message. Returns (rest, address)."""
+    match = ADDRESS_RE.search(text)
+    if not match:
+        return text, None
+    address = (match.group("addr") or match.group("addr2") or "").strip(" .,;")
+    if len(address) < 10:
+        return text, None
+    before = text[: match.start()].rstrip(" ,;")
+    before = re.sub(r"\s+(?:and|then)$", "", before, flags=re.IGNORECASE)
+    return before, address[:300]
+
+
+# Category names match the demo catalog. Extend this map when new categories are added.
+CATEGORY_PATTERNS = (
+    ("Smartphones", re.compile(r"\b(?:smartphones?|phones?|mobiles?)\b")),
+    ("Laptops", re.compile(r"\b(?:laptops?|notebooks?)\b")),
+    ("Audio", re.compile(r"\b(?:headphones?|earphones?|earbuds?|speakers?|audio)\b")),
+    ("Wearables", re.compile(r"\b(?:smart ?watch(?:es)?|watch(?:es)?|wearables?)\b")),
+)
+
+
+def extract_category(text: str) -> str | None:
+    t = text.lower()
+    for name, pattern in CATEGORY_PATTERNS:
+        if pattern.search(t):
+            return name
+    return None
+
+
+_PRICE = r"(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|thousand|lakhs?)\b)?"
+MAX_PRICE_RE = re.compile(
+    r"\b(?:under|below|less than|upto|up to|within|cheaper than|maximum|max)\s*" + _PRICE
+)
+MIN_PRICE_RE = re.compile(r"\b(?:above|more than|at least|minimum|min)\s*" + _PRICE)
+
+
+def _amount(match: re.Match) -> float:
+    value = float(match.group(1).replace(",", ""))
+    unit = match.group(2) or ""
+    if unit in ("k", "thousand"):
+        value *= 1000
+    elif unit.startswith("lakh"):
+        value *= 100000
+    return value
+
+
+def extract_price_range(text: str) -> tuple[float | None, float | None]:
+    """Return (min_price, max_price)."""
+    t = text.lower()
+    low = MIN_PRICE_RE.search(t)
+    high = MAX_PRICE_RE.search(t)
+    return (_amount(low) if low else None, _amount(high) if high else None)
+
+
+def parse_message(text: str, max_steps: int = 3) -> ParsedMessage:
+    body, address = split_address(text)
+    plan, truncated = plan_intents(body, max_steps)
+    min_price, max_price = extract_price_range(body)
+    return ParsedMessage(
+        text=body,
+        plan=plan,
+        truncated=truncated,
+        order_id=support_rules.extract_order_id(body),
+        quantity=extract_quantity(body),
+        shipping_address=address,
+        category=extract_category(body),
+        min_price=min_price,
+        max_price=max_price,
+    )
