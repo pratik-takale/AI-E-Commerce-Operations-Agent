@@ -72,3 +72,14 @@ def get_history(session_id: str) -> list[dict]:
 
 def end_session(session_id: str) -> None:
     get_redis().delete(_meta_key(session_id), _messages_key(session_id))
+def set_context(session_id: str, **fields) -> None:
+    """Remember small facts about the conversation (for example the last product)."""
+    key = _meta_key(session_id)
+    pipe = get_redis().pipeline()
+    pipe.hset(key, mapping={name: str(value) for name, value in fields.items()})
+    pipe.expire(key, settings.SESSION_TTL_SECONDS)
+    pipe.execute()
+
+
+def get_context_value(session_id: str, name: str) -> str | None:
+    return get_redis().hget(_meta_key(session_id), name)

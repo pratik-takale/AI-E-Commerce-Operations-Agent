@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_PER_MINUTE: int = 5
     CHAT_RATE_LIMIT_PER_MINUTE: int = 20
 
+        # Orchestrator
+    AGENT_TIMEOUT_SECONDS: int = 10
+    PENDING_ACTION_TTL_SECONDS: int = 300
+    MAX_PLAN_STEPS: int = 3
+    MAX_CHAT_ORDER_QUANTITY: int = 10
+
     # Allowed frontend origins (CORS), separated by commas
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 

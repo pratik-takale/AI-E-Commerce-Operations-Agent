@@ -83,3 +83,6 @@ def get_active_by_ids(db: Session, product_ids: list[int]) -> list[Product]:
         .filter(Product.id.in_(product_ids), Product.is_active.is_(True))
         .all()
     )
+def list_active(db: Session) -> list[Product]:
+    """All active products. The catalog is small; use a search index for large catalogs."""
+    return db.query(Product).filter(Product.is_active.is_(True)).order_by(Product.id).all()

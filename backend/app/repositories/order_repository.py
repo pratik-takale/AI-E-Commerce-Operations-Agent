@@ -74,3 +74,12 @@ def close_pending_cancellations(db: Session, order_id: int, new_status: str) -> 
     )
     for t in tickets:
         t.status = new_status
+def latest_shipping_address(db: Session, user_id: int) -> str | None:
+    """Address of the user's most recent order, used as the default delivery address."""
+    row = (
+        db.query(Order.shipping_address)
+        .filter(Order.user_id == user_id, Order.shipping_address.isnot(None))
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .first()
+    )
+    return row[0] if row else None
