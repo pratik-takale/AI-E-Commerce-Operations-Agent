@@ -526,3 +526,28 @@ approved by cancelling the order (status update), or rejected through the ticket
 - One active ticket per customer, order and ticket type (duplicates return the existing ticket).
 - Returns are accepted only for delivered orders.
 - Cancellation uses the same rules as `POST /orders/{id}/cancel`.
+## : Orchestrator
+
+`POST /api/v1/chat/message` now runs the orchestrator.
+
+Response fields: `reply`, `agent_used` (for example `inventory+order`), `intents`, `steps`
+(agent, intent, status, message, data, latency_ms), `requires_confirmation`, `notes`.
+
+Step statuses: success, needs_info, needs_confirmation, rejected, error, timeout, skipped.
+
+| Intent | Agent |
+|--------|-------|
+| product_search | Product |
+| stock_check | Inventory |
+| order_create, order_track | Order |
+| order_cancel, complaint, return_request, ticket_status, faq | Support |
+
+Rules:
+- One message can contain up to 3 intents; they run in message order.
+- Placing and cancelling orders need confirmation: the agent validates permission,
+  ownership, stock and cancellation rules, shows a summary, and runs only after the user
+  replies `confirm`. Pending actions live in Redis for 5 minutes; `confirm` runs them once.
+- Admin accounts cannot place or cancel orders in chat.
+- Each agent runs with a timeout (`AGENT_TIMEOUT_SECONDS`) in its own database session.
+- Every agent result is validated before it is returned.
+- Unknown messages get a help reply; a message with only a product name shows product details.

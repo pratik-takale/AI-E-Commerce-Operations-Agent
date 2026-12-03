@@ -221,3 +221,19 @@ ai-ecommerce-ops-agent/
 | `ratelimit:{scope}:{id}` | Request counters | 60 s |
 
 If Redis is down: cache and rate limiting are skipped, chat returns 503.
+
+## 11. Orchestrator (implemented)
+
+```mermaid
+flowchart TD
+  M[Message] --> P[Parse intents and entities]
+  P --> R[Resolve product]
+  R --> A{Role allowed?}
+  A -->|No| X[Rejected]
+  A -->|Yes| E[Agent with timeout]
+  E --> V[Validate result]
+  V --> O[Combined structured reply]
+```
+
+The orchestrator is rule-based today. The same stages (parse, authorize, execute, validate,
+respond) map to LangGraph nodes when an LLM intent classifier is added.
