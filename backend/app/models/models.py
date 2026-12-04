@@ -3,8 +3,9 @@ from datetime import datetime
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, Integer,
-    Numeric, String, Text, func,UniqueConstraint
+    Numeric, String, Text, UniqueConstraint, func, text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -83,14 +84,20 @@ class OrderItem(Base):
     order: Mapped["Order"] = relationship(back_populates="items")
     product: Mapped["Product"] = relationship()
 
-
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     session_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    title: Mapped[str | None] = mapped_column(String(100))
+    message_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Short-term memory snapshot (for example the last product ids). Values are strings.
+    context: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
     messages: Mapped[list["Message"]] = relationship(back_populates="conversation")
 

@@ -1,6 +1,8 @@
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
+
 
 class Settings(BaseSettings):
     # App
@@ -12,7 +14,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Authentication (no default on purpose: the app must not start with a weak key)
+    # Authentication
     SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
@@ -24,27 +26,28 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_PER_MINUTE: int = 5
     CHAT_RATE_LIMIT_PER_MINUTE: int = 20
 
-        # Orchestrator
+    # Orchestrator
     AGENT_TIMEOUT_SECONDS: int = 10
     PENDING_ACTION_TTL_SECONDS: int = 300
     MAX_PLAN_STEPS: int = 3
     MAX_CHAT_ORDER_QUANTITY: int = 10
-        # RAG: embeddings
+
+    # RAG: embeddings
     RAG_ENABLED: bool = True
     EMBEDDING_PROVIDER: Literal["local", "openai"] = "local"
-    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"      # 384 dimensions
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
     EMBEDDING_CACHE_DIR: str = ".cache/fastembed"
     OPENAI_API_KEY: str | None = None
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
 
-    # RAG: answer generation (optional; without a key the answer is extractive)
+    # RAG: answer generation
     ANTHROPIC_API_KEY: str | None = None
     LLM_MODEL: str = "claude-haiku-5-5"
     LLM_TIMEOUT_SECONDS: int = 8
 
     # RAG: retrieval and chunking
     RAG_TOP_K: int = 4
-    RAG_MIN_SIMILARITY: float = 0.5        # calibrate with POST /documents/search (see Step 14)
+    RAG_MIN_SIMILARITY: float = 0.5
     RAG_CHUNK_CHARS: int = 800
     RAG_CHUNK_OVERLAP: int = 120
 
@@ -53,21 +56,36 @@ class Settings(BaseSettings):
     MAX_PDF_PAGES: int = 100
     MAX_CHUNKS_PER_DOCUMENT: int = 400
 
-    # Allowed frontend origins (CORS), separated by commas
+    # Conversation memory and limits
+    CONTEXT_MAX_MESSAGES: int = 10
+    CONTEXT_MAX_TOKENS: int = 1500
+    CONTEXT_MAX_MESSAGE_CHARS: int = 600
+    MAX_MESSAGES_PER_CONVERSATION: int = 200
+    MAX_CONVERSATIONS_PER_USER: int = 50
+
+    # Allowed frontend origins (CORS)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore"
+    )
 
     @field_validator("SECRET_KEY")
     @classmethod
     def secret_key_must_be_long(cls, value: str) -> str:
         if len(value) < 32:
-            raise ValueError("SECRET_KEY must be at least 32 characters long")
+            raise ValueError(
+                "SECRET_KEY must be at least 32 characters long"
+            )
         return value
 
     @property
     def cors_origins_list(self) -> list[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
+        return [
+            origin.strip()
+            for origin in self.CORS_ORIGINS.split(",")
+        ]
 
 
 settings = Settings()
