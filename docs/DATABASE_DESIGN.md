@@ -403,3 +403,7 @@ FROM support_tickets;
 One row per chunk: doc_id, title, content, source, filename, page_number, chunk_index,
 file_hash, embedding_model, embedding vector(384), uploaded_by, created_at.
 Unique (doc_id, chunk_index). HNSW index on embedding (cosine). The vector size changed from 1536 to 384.
+## 13. Day 10: conversations
+
+`conversations` gained: title, message_count, context (JSONB short-term memory snapshot),
+updated_at (index on user_id, updated_at). Messages are ordered by id.

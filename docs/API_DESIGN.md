@@ -574,3 +574,22 @@ by the Support Agent. Step data contains `sources` and `mode`.
 
 Upload limits: 5 MB, 100 PDF pages, 400 chunks. Duplicate files (same SHA-256) return 409.
 Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not_found`, `unavailable`, `disabled`.
+
+## 17. Conversation memory
+
+| Method | Path                                        | Auth       | Purpose                                                           |
+| ------ | ------------------------------------------- | ---------- | ----------------------------------------------------------------- |
+| POST   | `/chat/message`                             | User       | Send a message; creates a conversation when `session_id` is empty |
+| POST   | `/chat/conversations`                       | User       | Create an empty conversation                                      |
+| GET    | `/chat/conversations`                       | User       | My conversations (newest first)                                   |
+| GET    | `/chat/conversations/{session_id}/messages` | User (own) | Chat history; `limit` and `before_id` cursor                      |
+| DELETE | `/chat/conversations/{session_id}`          | User (own) | Delete a conversation and its messages                            |
+
+- History is stored in PostgreSQL (`conversations`, `messages`). Redis keeps short-term memory
+  (last 20 messages, last product ids, pending confirmations) with a 30 minute sliding expiry.
+- When Redis memory expires, the next message restores it from the database.
+- Another user's conversation returns 404 (admins cannot read other users' chats).
+- Limits: 10 messages and about 1500 tokens passed as context, 600 characters per message,
+  200 messages per conversation, 50 conversations per user.
+- Follow-ups understood: "cheapest", "most expensive", "the second/last one", "it", "its price".
+- `ChatReply.context_messages` shows how many earlier messages were passed as context.
