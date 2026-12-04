@@ -41,5 +41,6 @@ def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
             message += " (This is the product we were just talking about.)"
     else:
         message = "Stock status:\n" + "\n".join(f"- {line}" for line in lines)
-
+    if e.context_note:
+        message = f"{e.context_note} {message}"
     return build_result(AGENT, ctx, AgentStatus.SUCCESS, message, data={"items": items})

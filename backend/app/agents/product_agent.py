@@ -45,7 +45,8 @@ def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
         )
         lines = [f"- {p.name} ({money(p.price)}) - {p.stock_status}" for p in items]
         message = header + "\n" + "\n".join(lines)
-
+    if e.context_note:
+        message = f"{e.context_note}\n{message}"
     data = {
         "items": [
             {"id": p.id, "name": p.name, "price": p.price, "category": p.category,

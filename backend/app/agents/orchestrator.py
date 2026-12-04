@@ -2,7 +2,7 @@
 import logging
 import time
 from dataclasses import dataclass, field
-
+from app.utils import followup_rules
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
@@ -127,14 +127,50 @@ def _run_step(
 
 
 # ---------- Context helpers ----------
+def _context_ids(session_id: str) -> list[int]:
+    raw = session_service.get_context_value(session_id, "last_product_ids") or ""
+    return [int(part) for part in raw.split(",") if part.isdigit()]
+
+
+def _selection_candidates(db: Session, session_id: str, entities: Entities) -> list[dict]:
+    """Products a phrase like 'the cheapest' can choose from, in priority order:
+    products named in the message, then a named category, then the last list we showed."""
+    if len(entities.products) > 1:
+        return entities.products
+    if entities.category:
+        wanted = entities.category.lower()
+        return [
+            product_resolver.to_dict(p)
+            for p in product_repository.list_active(db)
+            if p.category.lower() == wanted
+        ]
+    ids = _context_ids(session_id)
+    by_id = {p.id: p for p in product_repository.get_active_by_ids(db, ids)}
+    return [product_resolver.to_dict(by_id[i]) for i in ids if i in by_id]   # keep the order we showed
+
 
 def _resolve_products(
     db: Session, session_id: str, text: str, entities: Entities, plan: list[PlannedStep]
 ) -> None:
     entities.products = product_resolver.resolve_products(db, text)
+    intents = {step.intent for step in plan}
 
-    # "Is it available?" / "order it": fall back to the last product of this conversation
-    wants_context = any(s.intent in (Intent.ORDER_CREATE, Intent.STOCK_CHECK) for s in plan)
+    # 1) "Which one is cheapest?", "the second one", "order the cheapest laptop"
+    selection = followup_rules.detect_selection(text)
+    names_one_product = len(entities.products) == 1 and entities.products[0]["exact"]
+    if selection and not names_one_product and (not plan or intents & PRODUCT_INTENTS):
+        chosen = followup_rules.pick(selection, _selection_candidates(db, session_id, entities))
+        if chosen:
+            entities.products = [{**chosen, "exact": True}]
+            entities.context_note = followup_rules.describe(selection, chosen)
+            return
+
+    # 2) "Is it available?", "order it", "what is its price?": use the last single product
+    wants_context = (
+        Intent.ORDER_CREATE in intents
+        or Intent.STOCK_CHECK in intents
+        or (Intent.PRODUCT_SEARCH in intents and followup_rules.has_pronoun(text) and not entities.category)
+    )
     if not entities.products and wants_context:
         last_id = session_service.get_context_value(session_id, "last_product_id")
         if last_id and last_id.isdigit():
@@ -144,8 +180,25 @@ def _resolve_products(
                 entities.product_from_context = True
 
     if len(entities.products) == 1 and entities.products[0]["exact"] and not entities.product_from_context:
-        session_service.set_context(session_id, last_product_id=entities.products[0]["id"])
+        only_id = entities.products[0]["id"]
+        session_service.set_context(session_id, last_product_id=only_id, last_product_ids=only_id)
 
+
+def _remember_products(session_id: str, results: list[AgentResult]) -> None:
+    """After a product list or stock answer, remember which products were just shown."""
+    for result in results:
+        if result.status != AgentStatus.SUCCESS or result.agent not in ("product", "inventory"):
+            continue
+        items = result.data.get("items") or []
+        ids = [item.get("id", item.get("product_id")) for item in items]
+        ids = [i for i in ids if isinstance(i, int)]
+        if ids:
+            # One product shown: "it" means that product. Several shown: "it" is ambiguous, so clear it.
+            session_service.set_context(
+                session_id,
+                last_product_ids=",".join(str(i) for i in ids),
+                last_product_id=ids[0] if len(ids) == 1 else "",
+            )
 
 # ---------- Confirmation ----------
 
@@ -175,7 +228,12 @@ def _handle_confirm(user: User, session_id: str) -> OrchestratorResult:
 
 # ---------- Main entry point ----------
 
-def handle_message(db: Session, user: User, session_id: str, message: str) -> OrchestratorResult:
+def handle_message(
+    db: Session, user: User, session_id: str, message: str, history: list[dict] | None = None
+) -> OrchestratorResult:
+    """history: the newest earlier messages (already limited by tokens). The rule-based
+    orchestrator uses the structured memory in Redis; an LLM classifier will read `history`."""
+    logger.info("context_messages=%d user_id=%d", len(history or []), user.id)
     text = message.strip()
     pending = pending_action_service.peek(session_id, user.id)
 
@@ -249,7 +307,7 @@ def handle_message(db: Session, user: User, session_id: str, message: str) -> Or
         if result.status in (AgentStatus.ERROR, AgentStatus.TIMEOUT, AgentStatus.REJECTED, AgentStatus.NEEDS_INFO):
             blocked = True
         results.append(result)
-
+    _remember_products(session_id, results)
     if new_pending is not None:
         pending_action_service.save(session_id, user.id, new_pending)
 
