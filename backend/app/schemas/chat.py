@@ -1,7 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any
 SESSION_ID_PATTERN = r"^[a-f0-9]{32}$"
-
+from datetime import datetime
 
 class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
@@ -43,15 +43,40 @@ class ChatReply(BaseModel):
     steps: list[StepOut] = []
     requires_confirmation: bool = False
     notes: list[str] = []
+    context_messages: int = 0           # how many earlier messages were passed to the orchestrator
     expires_in_seconds: int
 
-class HistoryMessage(BaseModel):
+class ConversationOut(BaseModel):
+    session_id: str
+    title: str | None
+    message_count: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ConversationListOut(BaseModel):
+    items: list[ConversationOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class MessageOut(BaseModel):
+    id: int
     role: str
     content: str
-    agent: str | None = None
-    timestamp: str
+    agent_used: str | None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
-class HistoryOut(BaseModel):
+class MessagesOut(BaseModel):
     session_id: str
-    messages: list[HistoryMessage]
+    title: str | None
+    messages: list[MessageOut]          # oldest first
+    has_more: bool
+    next_before_id: int | None          # pass as before_id to load older messages

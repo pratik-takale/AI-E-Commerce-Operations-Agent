@@ -16,9 +16,9 @@ def _messages_key(session_id: str) -> str:
     return f"session:{session_id}:messages"
 
 
-def create_session(user_id: int) -> str:
+def create_session(user_id: int, session_id: str | None = None) -> str:
     """Create an empty session owned by the user. It expires automatically."""
-    session_id = uuid.uuid4().hex
+    session_id = session_id or uuid.uuid4().hex
     key = _meta_key(session_id)
     pipe = get_redis().pipeline()
     pipe.hset(
@@ -83,3 +83,32 @@ def set_context(session_id: str, **fields) -> None:
 
 def get_context_value(session_id: str, name: str) -> str | None:
     return get_redis().hget(_meta_key(session_id), name)
+CONTEXT_FIELDS = ("last_product_id", "last_product_ids")
+
+
+def session_exists(session_id: str, user_id: int) -> bool:
+    return get_redis().hget(_meta_key(session_id), "user_id") == str(user_id)
+
+
+def get_context(session_id: str) -> dict[str, str]:
+    """Short-term memory values of this session (only fields that are set)."""
+    values = get_redis().hmget(_meta_key(session_id), list(CONTEXT_FIELDS))
+    return {name: value for name, value in zip(CONTEXT_FIELDS, values) if value is not None}
+
+
+def restore_session(session_id: str, user_id: int, messages: list[dict], context: dict) -> None:
+    """Rebuild an expired Redis session from the database copy."""
+    meta, history = _meta_key(session_id), _messages_key(session_id)
+    ttl = settings.SESSION_TTL_SECONDS
+    mapping = {"user_id": str(user_id), "created_at": datetime.now(timezone.utc).isoformat()}
+    mapping.update({name: str(context[name]) for name in CONTEXT_FIELDS if context.get(name) is not None})
+
+    pipe = get_redis().pipeline()
+    pipe.delete(meta, history)
+    pipe.hset(meta, mapping=mapping)
+    for message in messages:
+        pipe.rpush(history, json.dumps(message))
+    pipe.expire(meta, ttl)
+    if messages:
+        pipe.expire(history, ttl)
+    pipe.execute()
