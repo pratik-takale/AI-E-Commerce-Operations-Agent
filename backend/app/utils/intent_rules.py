@@ -79,9 +79,9 @@ SEARCH_RE = re.compile(
     r"price|prices|cost|how much|under|below|above|less than|more than|upto|up to|cheaper|"
     r"cheapest|budget|details|specs?|specifications?|tell me about|do you sell|products?|"
     r"smartphones?|phones?|mobiles?|laptops?|notebooks?|headphones?|earphones?|earbuds?|"
-    r"watch(?:es)?|smartwatch(?:es)?|wearables?)\b"
+    r"watch(?:es)?|smartwatch(?:es)?|wearables?|tablets?|chargers?|cables?|power ?banks?|"
+    r"mouse|keyboards?|backpacks?|pen ?drives?|speakers?|accessor(?:y|ies))\b"
 )
-
 # Questions that start with these words are informational, never an order request
 INFO_WORDS = {"how", "what", "why", "when", "which", "who"}
 
@@ -238,6 +238,10 @@ def split_address(text: str) -> tuple[str, str | None]:
 
 # Category names match the demo catalog. Extend this map when new categories are added.
 CATEGORY_PATTERNS = (
+    ("Accessories", re.compile(
+        r"\b(?:chargers?|cables?|power ?banks?|mouse|mice|keyboards?|backpacks?|bags?|"
+        r"pen ?drives?|flash drives?|memory cards?|screen guards?|accessor(?:y|ies))\b")),
+    ("Tablets", re.compile(r"\b(?:tablets?|ipads?)\b")),
     ("Smartphones", re.compile(r"\b(?:smartphones?|phones?|mobiles?)\b")),
     ("Laptops", re.compile(r"\b(?:laptops?|notebooks?)\b")),
     ("Audio", re.compile(r"\b(?:headphones?|earphones?|earbuds?|speakers?|audio)\b")),

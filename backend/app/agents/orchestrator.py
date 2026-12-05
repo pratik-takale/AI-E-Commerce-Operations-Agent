@@ -131,23 +131,27 @@ def _context_ids(session_id: str) -> list[int]:
     raw = session_service.get_context_value(session_id, "last_product_ids") or ""
     return [int(part) for part in raw.split(",") if part.isdigit()]
 
-
 def _selection_candidates(db: Session, session_id: str, entities: Entities) -> list[dict]:
     """Products a phrase like 'the cheapest' can choose from, in priority order:
-    products named in the message, then a named category, then the last list we showed."""
-    if len(entities.products) > 1:
-        return entities.products
+    the whole named category (respecting price limits), several products named in the
+    message, then the last list we showed."""
     if entities.category:
         wanted = entities.category.lower()
-        return [
+        pool = [
             product_resolver.to_dict(p)
             for p in product_repository.list_active(db)
             if p.category.lower() == wanted
         ]
+        if entities.max_price is not None:
+            pool = [p for p in pool if p["price"] <= entities.max_price]
+        if entities.min_price is not None:
+            pool = [p for p in pool if p["price"] >= entities.min_price]
+        return pool
+    if len(entities.products) > 1:
+        return entities.products
     ids = _context_ids(session_id)
     by_id = {p.id: p for p in product_repository.get_active_by_ids(db, ids)}
     return [product_resolver.to_dict(by_id[i]) for i in ids if i in by_id]   # keep the order we showed
-
 
 def _resolve_products(
     db: Session, session_id: str, text: str, entities: Entities, plan: list[PlannedStep]

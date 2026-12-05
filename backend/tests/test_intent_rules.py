@@ -85,3 +85,11 @@ def test_address_is_split_from_the_request():
     assert rest == "Order 1 iPhone 16"
     assert address.startswith("Flat 4")
     assert split_address("Order 1 iPhone 16") == ("Order 1 iPhone 16", None)
+def test_electronics_categories():
+    assert extract_category("show me tablets") == "Tablets"
+    assert extract_category("do you have a phone charger") == "Accessories"
+    assert extract_category("laptop bag under 2000") == "Accessories"
+    assert extract_category("show me phones under 15000") == "Smartphones"
+    assert extract_category("best earbuds") == "Audio"
+    assert intents("Show me chargers") == [Intent.PRODUCT_SEARCH]
+    assert intents("Show me tablets under 20000") == [Intent.PRODUCT_SEARCH]
