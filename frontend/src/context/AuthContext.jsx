@@ -39,12 +39,9 @@ export function AuthProvider({ children }) {
     const controller = new AbortController();
     authService
       .me(controller.signal)
-      .then((me) => {
-        if (me.role === "admin") setUser(me);
-        else tokenStorage.clear();
-      })
+      .then((me) => setUser(me))
       .catch(() => {
-        // 401 is handled globally; other errors (server down) simply show the login page
+        // 401 is handled globally; other errors (server down) simply show a signed-out state
       })
       .finally(() => {
         if (!controller.signal.aborted) setBooting(false);
@@ -64,20 +61,29 @@ export function AuthProvider({ children }) {
     return () => clearTimeout(timer);
   }, [user, logout]);
 
-  const login = useCallback(async (email, password) => {
+  // requiredRole: pass "admin" on the admin login page. Nothing is stored for other roles.
+  const login = useCallback(async (email, password, requiredRole = null) => {
     const data = await authService.login(email, password);
-    if (data.user.role !== "admin") {
-      // Nothing is stored for non-admin accounts
-      throw new ApiError(403, "NOT_ADMIN", "This dashboard is for admin accounts only.");
+    if (requiredRole && data.user.role !== requiredRole) {
+      throw new ApiError(403, "WRONG_ROLE", "This page is for admin accounts only.");
     }
     tokenStorage.set(data.access_token);
     setNotice(null);
     setUser(data.user);
+    return data.user;
   }, []);
 
+  const register = useCallback(
+    async (name, email, password) => {
+      await authService.register(name, email, password);
+      return login(email, password);
+    },
+    [login]
+  );
+
   const value = useMemo(
-    () => ({ user, booting, notice, login, logout }),
-    [user, booting, notice, login, logout]
+    () => ({ user, booting, notice, login, register, logout }),
+    [user, booting, notice, login, register, logout]
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

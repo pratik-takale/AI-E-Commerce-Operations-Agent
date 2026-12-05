@@ -4,15 +4,14 @@ import Spinner from "../components/Spinner";
 import { useAuth } from "../context/AuthContext";
 
 const NAV = [
-  { to: "/", label: "Dashboard", end: true },
-  { to: "/products", label: "Products" },
-  { to: "/inventory", label: "Inventory" },
-  { to: "/orders", label: "Orders" },
-  { to: "/customers", label: "Customers" },
-  { to: "/support", label: "Support" },
-  { to: "/chat", label: "AI Chat" },
+  { to: "/admin", label: "Dashboard", end: true },
+  { to: "/admin/products", label: "Products" },
+  { to: "/admin/inventory", label: "Inventory" },
+  { to: "/admin/orders", label: "Orders" },
+  { to: "/admin/customers", label: "Customers" },
+  { to: "/admin/support", label: "Support" },
+  { to: "/admin/chat", label: "AI Chat" },
 ];
-
 export default function DashboardLayout() {
   const { user, logout } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -41,6 +40,7 @@ export default function DashboardLayout() {
             Menu
           </button>
           <div className="topbar-right">
+          <Link to="/" className="btn btn-small">View store</Link>
             <span className="muted">{user.name}</span>
             <button type="button" className="btn btn-small" onClick={logout}>Sign out</button>
           </div>
