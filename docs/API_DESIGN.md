@@ -603,3 +603,12 @@ Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not
 | GET    | `/admin/customers`  | Admin | Customers with order count and total spent; search `q`                    |
 | GET    | `/admin/inventory`  | Admin | Stock of all products; filters `q`, `stock` (low, out, ok)                |
 | GET    | `/admin/categories` | Admin | Distinct product categories                                               |
+## 19. Implementation Notes (Day 12): Electronics catalog
+
+- `GET /products` filters: category, subcategory, brand, q, min_price, max_price, min_rating, in_stock;
+  sort: relevance, price_asc, price_desc, rating, discount, newest.
+- `GET /products/facets?category=` returns categories, brands, subcategories and the price range with counts.
+- `GET /products/{id}/related` returns similar products from the same category.
+- Product fields added: brand, subcategory, image_url, mrp, discount_percent, rating, rating_count,
+  warranty_months, specs, highlights.
+- 150 demo products (fictional brands) are created by `scripts/seed_catalog.py`; all are flagged `is_demo`.

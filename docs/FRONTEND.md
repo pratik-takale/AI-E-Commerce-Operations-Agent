@@ -30,3 +30,12 @@ UI role checks are convenience only; the backend enforces roles on every endpoin
 ## Backend endpoints added for the dashboard (admin only)
 
 `GET /api/v1/admin/stats`, `/admin/orders`, `/admin/customers`, `/admin/inventory`, `/admin/categories`
+## Storefront 
+
+Customer routes: `/` (home), `/products` (catalog with filters in the URL), `/product/:id`, `/cart`,
+`/orders` (login required), `/login`. Admin moved to `/admin/*` (login at `/admin/login`).
+
+- Cart: localStorage (ids and quantities only); prices and stock are re-read from the API.
+- Product images: generated SVG per category. Set `image_url` (https URL or `/products/x.jpg`
+  from `frontend/public/products/`) to show a real picture. Use only images you own or that are licensed.
+- AI assistant widget: floating chat for signed-in users; product pages can open it with a question.
