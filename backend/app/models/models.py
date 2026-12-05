@@ -35,6 +35,15 @@ class Product(Base):
     category: Mapped[str] = mapped_column(String(100), index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)  # true = sample data
+    brand: Mapped[str | None] = mapped_column(String(100), index=True)
+    subcategory: Mapped[str | None] = mapped_column(String(100))
+    image_url: Mapped[str | None] = mapped_column(Text)
+    mrp: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    rating: Mapped[float | None] = mapped_column(Numeric(2, 1))
+    rating_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    warranty_months: Mapped[int | None] = mapped_column(Integer)
+    specs: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    highlights: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     inventory: Mapped["Inventory"] = relationship(back_populates="product", uselist=False)
