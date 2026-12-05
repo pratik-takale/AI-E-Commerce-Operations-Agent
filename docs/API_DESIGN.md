@@ -593,3 +593,13 @@ Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not
   200 messages per conversation, 50 conversations per user.
 - Follow-ups understood: "cheapest", "most expensive", "the second/last one", "it", "its price".
 - `ChatReply.context_messages` shows how many earlier messages were passed as context.
+
+## 18. Admin dashboard endpoints
+
+| Method | Path                | Auth  | Purpose                                                                   |
+| ------ | ------------------- | ----- | ------------------------------------------------------------------------- |
+| GET    | `/admin/stats`      | Admin | Revenue, orders by status, stock, ticket and cancellation counts          |
+| GET    | `/admin/orders`     | Admin | All orders; filters `status`, `q` (order number, name, email); pagination |
+| GET    | `/admin/customers`  | Admin | Customers with order count and total spent; search `q`                    |
+| GET    | `/admin/inventory`  | Admin | Stock of all products; filters `q`, `stock` (low, out, ok)                |
+| GET    | `/admin/categories` | Admin | Distinct product categories                                               |
