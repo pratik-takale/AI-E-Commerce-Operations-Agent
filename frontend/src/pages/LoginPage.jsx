@@ -13,7 +13,7 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
-  if (user) return <Navigate to={location.state?.from || "/"} replace />;
+  if (user?.role === "admin") return <Navigate to={location.state?.from || "/admin"} replace />;
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -24,8 +24,8 @@ export default function LoginPage() {
     }
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
-      navigate(location.state?.from || "/", { replace: true });
+      await login(email.trim(), password, "admin");
+      navigate(location.state?.from || "/admin", { replace: true });
     } catch (err) {
       setError(err);
     } finally {

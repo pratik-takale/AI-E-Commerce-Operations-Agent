@@ -72,7 +72,7 @@ export default function DashboardPage() {
         <section className="card">
           <div className="card-title-row">
             <h2>Recent orders</h2>
-            <Link to="/orders">View all</Link>
+            <Link to="/admin/orders">View all</Link>
           </div>
           <DataTable columns={columns} rows={orders.items} rowKey="id" emptyText="No orders yet" />
         </section>
