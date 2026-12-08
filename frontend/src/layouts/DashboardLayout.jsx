@@ -1,5 +1,11 @@
 import { Suspense, useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import {
+  Link,
+  NavLink,
+  Outlet,
+  useNavigate,
+  useLocation,
+} from "react-router-dom";
 import Spinner from "../components/Spinner";
 import { useAuth } from "../context/AuthContext";
 

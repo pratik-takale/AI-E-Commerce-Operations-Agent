@@ -5,7 +5,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, chat, inventory, orders, products, support ,documents
+from app.api.routes import auth, chat, inventory,admin, orders, products, support ,documents
 from app.config import settings
 from app.database import get_db
 from app.redis_client import get_redis
@@ -23,6 +23,7 @@ tags_metadata = [
     {"name": "Chat", "description": "Chat sessions stored in Redis"},
     {"name": "Support", "description": "Support Agent, tickets and ticket workflow"},
     {"name": "Documents", "description": "Upload company documents and search them (RAG)"},
+    {"name": "Admin", "description": "Dashboard statistics and admin lists"},
 ]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -95,3 +96,4 @@ app.include_router(orders.router, prefix=f"{PREFIX}/orders", tags=["Orders"])
 app.include_router(chat.router, prefix=f"{PREFIX}/chat", tags=["Chat"])
 app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
 app.include_router(documents.router, prefix=f"{PREFIX}/documents", tags=["Documents"])
+app.include_router(admin.router, prefix=f"{PREFIX}/admin", tags=["Admin"])

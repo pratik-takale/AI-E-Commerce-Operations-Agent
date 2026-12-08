@@ -176,3 +176,14 @@ class Document(Base):
         DateTime(timezone=True),
         server_default=func.now()
     )
+class ProductEmbedding(Base):
+    """One embedding per product, used for search by meaning."""
+    __tablename__ = "product_embeddings"
+
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    embedding = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(100))
+    text_hash: Mapped[str] = mapped_column(String(64))     # changes when the product text or model changes
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

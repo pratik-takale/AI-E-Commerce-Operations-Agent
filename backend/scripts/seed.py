@@ -90,7 +90,12 @@ def seed():
                              issue="[DEMO] Ordered by mistake, please cancel.", status="pending_approval"))
 
         # Sample conversation
-        conv = Conversation(user_id=rahul.id, session_id="demo-session-001")
+        # Sample conversation
+        conv = Conversation(
+        user_id=rahul.id,
+        session_id="demo-session-001",
+        message_count=2,
+)
         db.add(conv)
         db.flush()
         db.add(Message(conversation_id=conv.id, role="user", content="Where is my order?"))

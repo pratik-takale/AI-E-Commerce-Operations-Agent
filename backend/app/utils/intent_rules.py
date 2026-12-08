@@ -2,12 +2,13 @@
 import re
 from dataclasses import dataclass
 from enum import Enum
-
+from app.utils.semantic_query import COMPARE_RE
 from app.utils import support_rules
 
 
 class Intent(str, Enum):
     PRODUCT_SEARCH = "product_search"
+    PRODUCT_COMPARE = "product_compare"
     STOCK_CHECK = "stock_check"
     ORDER_CREATE = "order_create"
     ORDER_TRACK = "order_track"
@@ -32,6 +33,7 @@ AGENT_FOR_INTENT: dict[Intent, str] = {
     Intent.RETURN_REQUEST: "support",
     Intent.TICKET_STATUS: "support",
     Intent.FAQ: "support",
+    Intent.PRODUCT_COMPARE: "product",
 }
 
 # Actions that only a customer account may perform through chat
@@ -61,6 +63,11 @@ TRACK_RE = re.compile(
     r"|\bwhere(?:'s| is| are)?\s+(?:my\s+|the\s+)?(?:order|orders|package|parcel|delivery)\b"
     r"|\border status\b|\bstatus of (?:my |the )?order\b|\bdelivery status\b|\bmy orders\b"
     r"|\bwhen will (?:my|the) (?:order|package|parcel)\b"
+    r"|\b(?:check|show|view|see|find|list|get)\s+(?:me\s+)?(?:my\s+|the\s+)?(?:recent\s+|latest\s+|previous\s+|past\s+)?orders?\b"
+    r"|\b(?:my\s+)?(?:order history|purchase history|recent purchases|past purchases)\b"
+    r"|\bwhat did i (?:buy|purchase|order)(?: recently)?\b"
+    r"|\b(?:has|have)\s+my\s+(?:order|package|parcel)\s+(?:arrived|shipped|been shipped|been delivered)\b"
+    r"|\b(?:how is|what happened to)\s+my\s+(?:order|package|parcel)\b"
 )
 
 CREATE_RE = re.compile(
@@ -79,7 +86,7 @@ SEARCH_RE = re.compile(
     r"price|prices|cost|how much|under|below|above|less than|more than|upto|up to|cheaper|"
     r"cheapest|budget|details|specs?|specifications?|tell me about|do you sell|products?|"
     r"smartphones?|phones?|mobiles?|laptops?|notebooks?|headphones?|earphones?|earbuds?|"
-    r"watch(?:es)?|smartwatch(?:es)?|wearables?|tablets?|chargers?|cables?|power ?banks?|"
+    r"smart ?watch(?:es)?|wristwatch(?:es)?|wearables?|tablets?|chargers?|cables?|power ?banks?|"
     r"mouse|keyboards?|backpacks?|pen ?drives?|speakers?|accessor(?:y|ies))\b"
 )
 # Questions that start with these words are informational, never an order request
@@ -120,6 +127,30 @@ class ParsedMessage:
 
 # ---------- Intent classification ----------
 
+# Standalone social messages are handled by the orchestrator, not an agent.
+# Full matching prevents greetings from swallowing a real shopping request.
+_SOCIAL_REPLIES = {
+    "hello": "Hello! Welcome to TechNest.\n\n" "I can help you find products, compare electronics, check stock and track your orders. How can I help you today?",
+    "how are you": "I'm ready to help you shop! What can I help you with today?",
+    "thanks": "You're welcome! Let me know if you need any more help.",
+    "bye": "Thanks for visiting AI Commerce. Have a great day!",
+}
+_SOCIAL_ALIASES = {
+    **dict.fromkeys(("hi", "hello", "hey", "hi there", "hello there", "hey there", "good morning", "good afternoon", "good evening", "namaste", "नमस्ते", "नमस्कार"), "hello"),
+    **dict.fromkeys(("how are you", "how are you doing"), "how are you"),
+    **dict.fromkeys(("thanks", "thank you", "thanks a lot", "thank you so much", "धन्यवाद"), "thanks"),
+    **dict.fromkeys(("bye", "goodbye", "see you"), "bye"),
+}
+
+
+def social_reply(text: str) -> str | None:
+    """Return a friendly response only for a standalone social message."""
+    normalized = " ".join(text.casefold().strip().rstrip(".!?,").split())
+    key = _SOCIAL_ALIASES.get(normalized)
+    return _SOCIAL_REPLIES.get(key) if key else None
+
+
+
 def classify_clause(clause: str) -> Intent:
     t = support_rules.normalize(clause)
     if not t:
@@ -136,7 +167,9 @@ def classify_clause(clause: str) -> Intent:
         return Intent.TICKET_STATUS
     if support_intent == S.CANCEL_ORDER:
         return Intent.ORDER_CANCEL
-
+    # Comparisons must be detected before the generic search words ("compare" is one of them)
+    if COMPARE_RE.search(t):
+        return Intent.PRODUCT_COMPARE
     # Order tracking must win over the generic "track order" FAQ
     if TRACK_RE.search(t):
         return Intent.ORDER_TRACK
@@ -154,6 +187,9 @@ def classify_clause(clause: str) -> Intent:
 
 
 def split_clauses(text: str) -> list[str]:
+    # "compare A and B" must stay in one piece, so it is not split on "and"
+    if COMPARE_RE.search(text):
+        return [text.strip()]
     parts = CLAUSE_SPLIT_RE.split(text)
     return [p.strip(" ,") for p in parts if p and p.strip(" ,")]
 
@@ -245,7 +281,9 @@ CATEGORY_PATTERNS = (
     ("Smartphones", re.compile(r"\b(?:smartphones?|phones?|mobiles?)\b")),
     ("Laptops", re.compile(r"\b(?:laptops?|notebooks?)\b")),
     ("Audio", re.compile(r"\b(?:headphones?|earphones?|earbuds?|speakers?|audio)\b")),
-    ("Wearables", re.compile(r"\b(?:smart ?watch(?:es)?|watch(?:es)?|wearables?)\b")),
+    ("Wearables", re.compile(
+    r"\b(?:smart ?watch(?:es)?|wearables?|wristwatch(?:es)?|fitness bands?)\b"
+)),
 )
 
 
@@ -259,7 +297,9 @@ def extract_category(text: str) -> str | None:
 
 _PRICE = r"(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|thousand|lakhs?)\b)?"
 MAX_PRICE_RE = re.compile(
-    r"\b(?:under|below|less than|upto|up to|within|cheaper than|maximum|max)\s*" + _PRICE
+    r"\b(?:under|below|less than|upto|up to|within|"
+    r"cheaper than|maximum|max|budget(?:\s+is|\s+of)?|"
+    r"not more than|no more than|at most)\s*" + _PRICE
 )
 MIN_PRICE_RE = re.compile(r"\b(?:above|more than|at least|minimum|min)\s*" + _PRICE)
 

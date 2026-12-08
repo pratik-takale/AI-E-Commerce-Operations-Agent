@@ -10,36 +10,72 @@ from app.config import settings
 from app.database import get_db
 from app.models import User
 from app.schemas.chat import (
-    SESSION_ID_PATTERN, ChatReply, ChatRequest, ConversationListOut,
-    ConversationOut, MessagesOut, StepOut,
+    SESSION_ID_PATTERN,
+    ChatReply,
+    ChatRequest,
+    ConversationListOut,
+    ConversationOut,
+    MessagesOut,
+    StepOut,
 )
-from app.services import conversation_service, session_service
+from app.services import (
+    conversation_service,
+    session_service,
+    response_language_service,
+)
 from app.utils.conversation_memory import build_window
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _update_redis_memory(session_id: str, user_text: str, reply: str, agent: str) -> None:
-    """Short-term memory is a cache: if Redis fails now, the saved history stays correct."""
+def _update_redis_memory(
+    session_id: str,
+    user_text: str,
+    reply: str,
+    agent: str,
+) -> None:
+    """Update short-term conversation memory."""
+
     try:
-        session_service.add_message(session_id, "user", user_text)
-        session_service.add_message(session_id, "assistant", reply, agent=agent)
+        session_service.add_message(
+            session_id, "user", user_text
+        )
+
+        session_service.add_message(
+            session_id, "assistant", reply, agent=agent
+        )
+
     except RedisError:
-        logger.warning("Redis unavailable, short-term memory not updated")
+        logger.warning(
+            "Redis unavailable, short-term memory not updated"
+        )
 
 
-@router.post("/message", response_model=ChatReply, summary="Send a chat message to the agents")
+@router.post(
+    "/message",
+    response_model=ChatReply,
+    summary="Send a chat message to the agents",
+)
 def send_message(
     body: ChatRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(rate_limit_user("chat", settings.CHAT_RATE_LIMIT_PER_MINUTE)),
+    user: User = Depends(
+        rate_limit_user(
+            "chat",
+            settings.CHAT_RATE_LIMIT_PER_MINUTE,
+        )
+    ),
 ):
-    # Create or continue a conversation (ownership, size limit, restore after Redis expiry)
-    conversation = conversation_service.open_conversation(db, user, body.session_id)
-    conversation_id, session_id = conversation.id, conversation.session_id
+    # Create or continue a conversation.
+    conversation = conversation_service.open_conversation(
+        db, user, body.session_id
+    )
 
-    # Short-term memory, cut to the message and token limits
+    conversation_id = conversation.id
+    session_id = conversation.session_id
+
+    # Load short-term conversation memory.
     history = build_window(
         session_service.get_history(session_id),
         settings.CONTEXT_MAX_MESSAGES,
@@ -47,25 +83,99 @@ def send_message(
         settings.CONTEXT_MAX_MESSAGE_CHARS,
     )
 
-    result = orchestrator.handle_message(db, user, session_id, body.message, history)
-
-    notes = list(result.notes)
-    saved = conversation_service.save_turn(
-        db, conversation_id, session_id, body.message, result.reply, result.agent_used
+    # Execute the appropriate agents.
+    result = orchestrator.handle_message(
+        db,
+        user,
+        session_id,
+        body.message,
+        history,
     )
-    if not saved:
-        notes.append("This message could not be saved to your chat history.")
-    _update_redis_memory(session_id, body.message, result.reply, result.agent_used)
 
+    # Detect the customer's preferred language.
+    previous_language = "en"
+
+    try:
+        previous_language = (
+            session_service.get_context_value(
+                session_id,
+                "reply_language",
+            )
+            or "en"
+        )
+
+    except RedisError:
+        logger.warning(
+            "Could not read language context"
+        )
+
+    language = response_language_service.detect_language(
+        body.message,
+        previous_language,
+    )
+
+    # Remember the selected language.
+    try:
+        session_service.set_context(
+            session_id,
+            reply_language=language,
+        )
+
+    except RedisError:
+        logger.warning(
+            "Could not save language context"
+        )
+
+    # Translate the final response.
+    localized_reply = response_language_service.localize_reply(
+        reply=result.reply,
+        language=language,
+        intents=result.intents,
+        steps_data=[
+            step.data for step in result.steps
+        ],
+        requires_confirmation=result.requires_confirmation,
+    )
+
+    # Save conversation history.
+    notes = list(result.notes)
+
+    saved = conversation_service.save_turn(
+        db,
+        conversation_id,
+        session_id,
+        body.message,
+        localized_reply,
+        result.agent_used,
+    )
+
+    if not saved:
+        notes.append(
+            "This message could not be saved to your chat history."
+        )
+
+    # Update Redis memory.
+    _update_redis_memory(
+        session_id,
+        body.message,
+        localized_reply,
+        result.agent_used,
+    )
+
+    # Return the final response.
     return ChatReply(
         session_id=session_id,
-        reply=result.reply,
+        reply=localized_reply,
         agent_used=result.agent_used,
         intents=result.intents,
         steps=[
             StepOut(
-                agent=s.agent, intent=s.intent, status=s.status.value,
-                message=s.message, data=s.data, latency_ms=s.latency_ms,
+                agent=s.agent,
+                intent=s.intent,
+                status=s.status.value,
+                message=s.message,
+                data=s.data,
+                latency_ms=s.latency_ms,
             )
             for s in result.steps
         ],
@@ -76,40 +186,76 @@ def send_message(
     )
 
 
-@router.post("/conversations", response_model=ConversationOut, status_code=201,
-             summary="Create an empty conversation")
-def create_conversation(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return conversation_service.create_conversation(db, user)
+@router.post(
+    "/conversations",
+    response_model=ConversationOut,
+    status_code=201,
+    summary="Create an empty conversation",
+)
+def create_conversation(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return conversation_service.create_conversation(
+        db, user
+    )
 
 
-@router.get("/conversations", response_model=ConversationListOut, summary="My conversations")
+@router.get(
+    "/conversations",
+    response_model=ConversationListOut,
+    summary="My conversations",
+)
 def list_conversations(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    return conversation_service.list_conversations(db, user, page, page_size)
+    return conversation_service.list_conversations(
+        db, user, page, page_size
+    )
 
 
-@router.get("/conversations/{session_id}/messages", response_model=MessagesOut,
-            summary="Chat history of one conversation")
+@router.get(
+    "/conversations/{session_id}/messages",
+    response_model=MessagesOut,
+    summary="Chat history of one conversation",
+)
 def get_messages(
     session_id: str = Path(pattern=SESSION_ID_PATTERN),
     limit: int = Query(50, ge=1, le=100),
-    before_id: int | None = Query(None, ge=1, description="Load messages older than this message id"),
+    before_id: int | None = Query(
+        None,
+        ge=1,
+        description="Load messages older than this message id",
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    return conversation_service.get_messages(db, user, session_id, limit, before_id)
+    return conversation_service.get_messages(
+        db,
+        user,
+        session_id,
+        limit,
+        before_id,
+    )
 
 
-@router.delete("/conversations/{session_id}", status_code=status.HTTP_204_NO_CONTENT,
-               summary="Delete a conversation and its messages")
+@router.delete(
+    "/conversations/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a conversation and its messages",
+)
 def delete_conversation(
     session_id: str = Path(pattern=SESSION_ID_PATTERN),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    conversation_service.delete_conversation(db, user, session_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    conversation_service.delete_conversation(
+        db, user, session_id
+    )
+
+    return Response(
+        status_code=status.HTTP_204_NO_CONTENT
+    )

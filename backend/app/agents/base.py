@@ -26,7 +26,9 @@ class Entities:
     max_price: float | None = None
     products: list[dict] = field(default_factory=list)   # best matching products
     product_from_context: bool = False                    # product came from the session, not the message
-    context_note: str | None = None                       # sentence explaining a follow-up choice
+    context_note: str | None =None                      
+    brand: str | None = None
+    compare_names: list[str] = field(default_factory=list)
 
 
 @dataclass

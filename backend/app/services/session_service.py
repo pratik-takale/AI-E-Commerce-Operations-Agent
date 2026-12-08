@@ -83,8 +83,14 @@ def set_context(session_id: str, **fields) -> None:
 
 def get_context_value(session_id: str, name: str) -> str | None:
     return get_redis().hget(_meta_key(session_id), name)
-CONTEXT_FIELDS = ("last_product_id", "last_product_ids")
-
+CONTEXT_FIELDS = (
+    "last_product_id",
+    "last_product_ids",
+    "last_order_id",
+    "last_order_ids",
+    "awaiting_order_id",
+    "reply_language",
+)
 
 def session_exists(session_id: str, user_id: int) -> bool:
     return get_redis().hget(_meta_key(session_id), "user_id") == str(user_id)

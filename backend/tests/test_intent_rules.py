@@ -93,3 +93,7 @@ def test_electronics_categories():
     assert extract_category("best earbuds") == "Audio"
     assert intents("Show me chargers") == [Intent.PRODUCT_SEARCH]
     assert intents("Show me tablets under 20000") == [Intent.PRODUCT_SEARCH]
+def test_compare_intent_stays_in_one_piece():
+    assert intents("Compare Nova Pro vs Zenix Pro") == [Intent.PRODUCT_COMPARE]
+    assert intents("compare nova pro and zenix pro") == [Intent.PRODUCT_COMPARE]
+    assert intents("What is the difference between Nova Lite and Zenix Lite?") == [Intent.PRODUCT_COMPARE]

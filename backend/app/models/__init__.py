@@ -1,6 +1,6 @@
 from app.models.models import (  # noqa: F401
     Conversation, Document, Inventory, Message,
-    Order, OrderItem, Product, SupportTicket, User,
+    Order, OrderItem, Product, SupportTicket, User,ProductEmbedding,
 )
 from app.models.models import (
     User,

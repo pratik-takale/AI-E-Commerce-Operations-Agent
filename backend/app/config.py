@@ -1,4 +1,3 @@
-
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
@@ -39,11 +38,19 @@ class Settings(BaseSettings):
     EMBEDDING_CACHE_DIR: str = ".cache/fastembed"
     OPENAI_API_KEY: str | None = None
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
-
+    AGENT_TIMEOUT_SECONDS: int = 15
+    LLM_TIMEOUT_SECONDS: int = 8
     # RAG: answer generation
     ANTHROPIC_API_KEY: str | None = None
+    # Groq LLM
+    GROQ_API_KEY: str | None = None
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
     LLM_MODEL: str = "claude-haiku-5-5"
     LLM_TIMEOUT_SECONDS: int = 8
+
+    # Product semantic search
+    PRODUCT_SEMANTIC_ENABLED: bool = True
+    PRODUCT_SEMANTIC_MIN_SIMILARITY: float = 0.5
 
     # RAG: retrieval and chunking
     RAG_TOP_K: int = 4

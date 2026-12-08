@@ -109,3 +109,5 @@ class FacetsOut(BaseModel):
     subcategories: list[FacetItem]
     price_min: float | None
     price_max: float | None
+class ProductHit(ProductOut):
+    similarity: float

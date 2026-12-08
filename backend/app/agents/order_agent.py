@@ -9,7 +9,7 @@ from app.config import settings
 from app.models import User
 from app.repositories import inventory_repository, order_repository, product_repository
 from app.schemas.order import OrderCreate, OrderItemIn
-from app.services import order_service
+from app.services import order_service, session_service
 from app.utils.intent_rules import Intent
 
 AGENT = "order"
@@ -35,41 +35,211 @@ def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
 
 
 # ---------- Tracking ----------
+def _contextual_order_reply(order, text: str) -> str | None:
+    """Generate a focused response for an order follow-up."""
 
+    query = text.lower().strip().rstrip("?.!")
+    status = order.status.lower()
+
+    if query == "what is its status":
+        return (
+            f"Your Order #{order.id} is currently "
+            f"{order.status.capitalize()}. "
+            f"{STATUS_HINTS.get(status, '')}"
+        ).strip()
+
+    if query in (
+        "what is its total amount",
+        "what is the total amount",
+        "how much did i pay",
+    ):
+        return (
+            f"The total amount of Order #{order.id} "
+            f"is {money(order.total_amount)}."
+        )
+
+    if query == "when did i place it":
+        return (
+            f"You placed Order #{order.id} on "
+            f"{order.created_at.strftime('%d %b %Y')}."
+        )
+
+    if query in (
+        "which product did i order",
+        "what did i order",
+        "what are the items",
+    ):
+        items = "\n".join(
+            f"- {i.quantity} x {i.product_name}"
+            for i in order.items
+        )
+
+        return f"Your Order #{order.id} contains:\n\n{items}"
+
+    if query == "has it been shipped":
+        if status == "cancelled":
+            return f"Order #{order.id} was cancelled."
+
+        if status in ("shipped", "delivered"):
+            return (
+                f"Yes, Order #{order.id} has been shipped. "
+                f"Current status: {status.capitalize()}."
+            )
+
+        return (
+            f"Order #{order.id} has not been shipped yet. "
+            f"Current status: {status.capitalize()}."
+        )
+
+    if query == "has it been delivered":
+        if status == "delivered":
+            return f"Yes, Order #{order.id} has been delivered."
+
+        if status == "cancelled":
+            return f"Order #{order.id} was cancelled."
+
+        return (
+            f"Order #{order.id} has not been delivered yet. "
+            f"Current status: {status.capitalize()}."
+        )
+
+    if query == "when will it arrive":
+        if status == "delivered":
+            return f"Order #{order.id} has already been delivered."
+
+        if status == "cancelled":
+            return f"Order #{order.id} was cancelled."
+
+        return (
+            f"Order #{order.id} is currently "
+            f"{status.capitalize()}. "
+            "An estimated delivery date is not available yet."
+        )
+
+    return None
 def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
     order_id = ctx.entities.order_id
 
     if order_id is not None:
-        # Ownership is enforced here: a foreign order raises 404 "Order not found"
-        order = order_service.get_order_for_user(db, order_id, user)
-        items = ", ".join(f"{i.quantity} x {i.product_name}" for i in order.items)
-        message = (
-            f"Order #{order.id} is {order.status}. {STATUS_HINTS.get(order.status, '')} "
-            f"Total: {money(order.total_amount)}. Items: {items}. "
-            f"Placed on {order.created_at.strftime('%d %b %Y')}."
+        # Always validate ownership using the authenticated user.
+        order = order_service.get_order_for_user(
+            db, order_id, user
         )
+
+        # Remember the successfully validated order.
+        session_service.set_context(
+            ctx.session_id,
+            last_order_id=order.id,
+            awaiting_order_id="false",
+        )
+
+        items = "\n".join(
+            f"- {i.quantity} x {i.product_name}"
+            for i in order.items
+        )
+
+        message = (
+            f"Order #{order.id}\n\n"
+            f"Status: {order.status.capitalize()}\n"
+            f"Total amount: {money(order.total_amount)}\n"
+            f"Placed on: {order.created_at.strftime('%d %b %Y')}\n\n"
+            f"Items:\n{items}\n\n"
+            f"{STATUS_HINTS.get(order.status, '')}"
+        )
+                # Provide a focused answer for contextual follow-ups.
+        contextual_reply = _contextual_order_reply(
+            order, ctx.text
+        )
+
+        if contextual_reply is not None:
+            message = contextual_reply
         data = {
             "order_id": order.id,
             "status": order.status,
             "total_amount": order.total_amount,
             "user_id": order.user_id,
+            "placed_on": order.created_at.isoformat(),
+            "items": [
+                {
+                    "product_name": i.product_name,
+                    "quantity": i.quantity,
+                }
+                for i in order.items
+            ],
         }
-        return build_result(AGENT, ctx, AgentStatus.SUCCESS, message, data=data)
 
-    recent = order_service.list_user_orders(db, user.id, None, 1, 5)
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.SUCCESS,
+            message,
+            data=data,
+        )
+
+    recent = order_service.list_user_orders(
+        db, user.id, None, 1, 5
+    )
+
     if recent.total == 0:
-        return build_result(AGENT, ctx, AgentStatus.SUCCESS, "You have no orders yet.", data={"orders": []})
+        session_service.set_context(
+            ctx.session_id,
+            last_order_id="",
+            last_order_ids="",
+            awaiting_order_id="false",
+        )
+
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.SUCCESS,
+            "You have no orders yet.",
+            data={"orders": []},
+        )
+
+    # Remember only orders belonging to the current user.
+    order_ids = ",".join(
+        str(o.id) for o in recent.items
+    )
+
+    session_service.set_context(
+        ctx.session_id,
+        last_order_id="",
+        last_order_ids=order_ids,
+        awaiting_order_id="true",
+    )
 
     lines = [
-        f"- #{o.id}: {o.status}, {money(o.total_amount)} ({o.item_count} items)" for o in recent.items
+        f"- Order #{o.id}: {o.status.capitalize()} | "
+        f"{money(o.total_amount)} | {o.item_count} items"
+        for o in recent.items
     ]
-    message = (
-        f"Your latest orders:\n" + "\n".join(lines)
-        + "\nAsk 'track order #<number>' for details."
-    )
-    data = {"orders": [{"order_id": o.id, "status": o.status} for o in recent.items]}
-    return build_result(AGENT, ctx, AgentStatus.SUCCESS, message, data=data)
 
+    message = (
+        "Here are your recent orders:\n\n"
+        + "\n".join(lines)
+        + "\n\nWhich order would you like to track?"
+        + "\nSimply enter its order ID."
+    )
+
+    data = {
+        "orders": [
+            {
+                "order_id": o.id,
+                "status": o.status,
+                "total_amount": o.total_amount,
+                "item_count": o.item_count,
+            }
+            for o in recent.items
+        ]
+    }
+
+    return build_result(
+        AGENT,
+        ctx,
+        AgentStatus.SUCCESS,
+        message,
+        data=data,
+    )
 
 # ---------- Creation ----------
 

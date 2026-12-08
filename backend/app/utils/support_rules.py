@@ -130,35 +130,82 @@ def _is_informational(t: str, has_order_ref: bool) -> bool:
         return True
     return first in SOFT_QUESTION_WORDS and not has_order_ref
 
+def is_hypothetical_question(text: str) -> bool:
+    """Detect informational questions instead of action requests."""
+
+    t = normalize(text)
+
+    patterns = (
+        r"^what\s+if\b",
+        r"^what\s+(?:should|would|can)\s+i\s+do\b",
+        r"^what\s+happens\s+if\b",
+        r"^how\s+(?:do|can|should|will|would|could)\s+i\b",
+        r"^how\s+long\b",
+        r"^when\s+(?:will|can|should)\s+i\b",
+        r"^where\s+(?:will|can|should)\s+i\b",
+        r"^(?:if|suppose|assuming)\b",
+        r"^is\s+it\s+possible\b",
+    )
+
+    return any(
+        re.search(pattern, t)
+        for pattern in patterns
+    )
 
 def classify_intent(text: str) -> Intent:
     t = normalize(text)
+
     if not t:
         return Intent.UNKNOWN
 
     # 1) Ticket status
     asks_ticket_status = (
         TICKET_RE.search(t) is not None
-        or (TICKET_WORD_RE.search(t) is not None and any(w in t for w in STATUS_WORDS))
+        or (
+            TICKET_WORD_RE.search(t) is not None
+            and any(w in t for w in STATUS_WORDS)
+        )
         or any(p in t for p in MY_TICKETS_PHRASES)
     )
+
     if asks_ticket_status:
         return Intent.TICKET_STATUS
 
-    # 2) Questions get an FAQ answer instead of an action
+    # 2) Identify support-related topics.
+    support_topic = bool(
+        COMPLAINT_RE.search(t)
+        or RETURN_RE.search(t)
+        or CANCEL_RE.search(t)
+        or POLICY_QUESTION_RE.search(t)
+    )
+
+    # 3) Hypothetical questions must not perform actions.
+    if is_hypothetical_question(t) and support_topic:
+        return Intent.FAQ
+
+    # 4) Informational questions.
     has_order_ref = extract_order_id(t) is not None
-    if _is_informational(t, has_order_ref) and not has_high_priority_words(t):
-            if match_faq(t) or POLICY_QUESTION_RE.search(t):
-                 return Intent.FAQ
-    # 3) Actions and complaints
+
+    if _is_informational(t, has_order_ref):
+        if POLICY_QUESTION_RE.search(t):
+            return Intent.FAQ
+
+        if not has_high_priority_words(t):
+            if match_faq(t):
+                return Intent.FAQ
+
+    # 5) Actual customer requests.
     if CANCEL_RE.search(t):
         return Intent.CANCEL_ORDER
+
     if RETURN_RE.search(t):
         return Intent.RETURN_PRODUCT
+
     if COMPLAINT_RE.search(t):
         return Intent.COMPLAINT
 
-    # 4) Fallbacks
+    # 6) FAQ fallback.
     if match_faq(t):
         return Intent.FAQ
+
     return Intent.UNKNOWN

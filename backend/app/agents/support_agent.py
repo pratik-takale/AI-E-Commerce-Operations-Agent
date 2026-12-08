@@ -18,7 +18,7 @@ from app.repositories import order_repository, ticket_repository
 from app.utils.intent_rules import Intent as ChatIntent
 from app.utils.order_status import CancellationDecision, OrderStatus, cancellation_decision
 from app.services import rag_service
-
+from app.utils.support_rules import is_hypothetical_question
 UNKNOWN_MESSAGE = (
     "I can help with complaints, returns, cancellations, ticket status and common questions. "
     "Could you tell me a bit more about what you need?"
@@ -214,18 +214,42 @@ def _handle_faq(intent: Intent, message: str) -> SupportReply:
 
 AGENT = "support"
 
-
-def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+def run(
+    db: Session,
+    user: User,
+    ctx: AgentContext,
+) -> AgentResult:
     """Entry point used by the orchestrator."""
+
     if ctx.intent == ChatIntent.CONFIRM:
         return _confirm_cancel(db, user, ctx)
+
+    # Prevent hypothetical support questions from
+    # triggering ticket creation or cancellation.
+    if (
+        ctx.intent in (
+            ChatIntent.COMPLAINT,
+            ChatIntent.RETURN_REQUEST,
+            ChatIntent.ORDER_CANCEL,
+        )
+        and is_hypothetical_question(ctx.text)
+    ):
+        return _answer_faq(db, ctx)
+
     if ctx.intent == ChatIntent.ORDER_CANCEL:
         return _prepare_cancel(db, user, ctx)
+
     if ctx.intent == ChatIntent.FAQ:
         return _answer_faq(db, ctx)
-    reply = handle_message(db, user, ctx.text, ctx.entities.order_id)
-    return _to_result(ctx, reply)
 
+    reply = handle_message(
+        db,
+        user,
+        ctx.text,
+        ctx.entities.order_id,
+    )
+
+    return _to_result(ctx, reply)
 
 def _to_result(ctx: AgentContext, reply: SupportReply) -> AgentResult:
     if not reply.ok:

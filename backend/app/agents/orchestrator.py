@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from app.utils import followup_rules
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-
+import re
+from app.services import session_service
 from app.agents import inventory_agent, order_agent, product_agent, support_agent
 from app.agents.base import AgentContext, AgentResult, AgentStatus, Entities
 from app.agents.runtime import AgentTimeout, run_with_timeout
@@ -19,7 +20,10 @@ from app.utils.intent_rules import (
     AGENT_FOR_INTENT, PRODUCT_INTENTS, SENSITIVE_INTENTS, WRITE_INTENTS,
     Intent, PlannedStep, detect_confirmation, is_allowed, parse_message,
 )
-
+from app.services import intent_llm_service
+from app.utils.intent_rules import CATEGORY_PATTERNS
+from app.utils.semantic_query import descriptive_terms, find_brand
+from app.utils.intent_rules import social_reply
 logger = logging.getLogger(__name__)
 
 AGENTS = {
@@ -127,6 +131,50 @@ def _run_step(
 
 
 # ---------- Context helpers ----------
+CATEGORY_NAMES = [name for name, _ in CATEGORY_PATTERNS]
+_brand_cache: dict = {"at": 0.0, "items": []}
+
+
+def _known_brands(db: Session) -> list[str]:
+    """Brand names from the catalog, cached for 5 minutes."""
+    if not _brand_cache["items"] or time.monotonic() - _brand_cache["at"] > 300:
+        _brand_cache["items"] = product_repository.list_brands(db)
+        _brand_cache["at"] = time.monotonic()
+    return _brand_cache["items"]
+
+
+def _llm_plan(
+    db: Session, user: User, text: str, history: list[dict], entities: Entities, brands: list[str]
+) -> list[PlannedStep]:
+    """Fallback for messages the rules did not understand. The LLM can only pick read-only intents."""
+    interp = intent_llm_service.interpret(text, history, brands, CATEGORY_NAMES)
+    if interp is None or interp.intent == "unknown":
+        return []
+    try:
+        intent = Intent(interp.intent)
+    except (ValueError, TypeError):
+        return []
+    if (
+        intent not in AGENT_FOR_INTENT
+        or intent in WRITE_INTENTS
+        or intent in SENSITIVE_INTENTS
+        or intent in (Intent.CONFIRM, Intent.DECLINE, Intent.UNKNOWN)
+        or not is_allowed(user.role, intent)
+    ):
+        return []
+    entities.brand = interp.brand or entities.brand
+    entities.category = interp.category or entities.category
+    if interp.min_price is not None:
+        entities.min_price = interp.min_price
+    if interp.max_price is not None:
+        entities.max_price = interp.max_price
+    entities.compare_names = interp.compare
+    if interp.product:
+        entities.products = product_resolver.resolve_products(db, interp.product)
+    logger.info("llm_intent=%s user_id=%d", intent.value, user.id)
+    return [PlannedStep(intent, interp.query or text)]
+
+
 def _context_ids(session_id: str) -> list[int]:
     raw = session_service.get_context_value(session_id, "last_product_ids") or ""
     return [int(part) for part in raw.split(",") if part.isdigit()]
@@ -250,7 +298,16 @@ def handle_message(
             pending_action_service.clear(session_id)
             return _simple(Intent.DECLINE, "Okay, I cancelled that request. Nothing was changed.")
         return _simple(Intent.DECLINE, "Okay. Let me know if you need anything else.")
-
+        # Handle standalone greetings and casual conversation
+    if pending is None:
+        friendly_reply = social_reply(text)
+        if friendly_reply is not None:
+            return OrchestratorResult(
+                reply=friendly_reply,
+                intents=["greeting"],
+                agent_used="orchestrator",
+                requires_confirmation=False,
+            )
     # Step 2: understand the message (intents and entities)
     parsed = parse_message(text, settings.MAX_PLAN_STEPS)
     entities = Entities(
@@ -261,13 +318,160 @@ def handle_message(
         min_price=parsed.min_price,
         max_price=parsed.max_price,
     )
+    brands = _known_brands(db)
+    entities.brand = find_brand(parsed.text, brands)
     plan = parsed.plan
+    # Context-aware order ID selection.
+    if pending is None:
+        awaiting_order_id = session_service.get_context_value(
+            session_id, "awaiting_order_id"
+        )
 
+        selected_order = re.fullmatch(
+            r"#?([0-9]{1,9})",
+            text.strip(),
+        )
+
+        if not plan and selected_order and awaiting_order_id == "true":
+            requested_id = int(selected_order.group(1))
+
+            raw_ids = session_service.get_context_value(
+                session_id, "last_order_ids"
+            ) or ""
+
+            recent_ids = {
+                int(value)
+                for value in raw_ids.split(",")
+                if value.isdigit()
+            }
+
+            if requested_id in recent_ids:
+                entities.order_id = requested_id
+
+                plan = [
+                    PlannedStep(Intent.ORDER_TRACK, text)
+                ]
+
+            else:
+                return _simple(
+                    Intent.ORDER_TRACK,
+                    "Please enter an order ID from the recent "
+                    "orders shown above, or use 'track order #ID'.",
+                )
+
+        elif awaiting_order_id == "true" and not selected_order:
+            # An unrelated message ends the selection state.
+            session_service.set_context(
+                session_id,
+                awaiting_order_id="false",
+            )
+    # Advanced order conversation memory.
+        # Advanced order conversation memory.
+    if pending is None:
+        last_order_id = session_service.get_context_value(
+            session_id, "last_order_id"
+        )
+
+        normalized_text = " ".join(
+            text.lower().strip().rstrip("?.!").split()
+        )
+
+        order_followups = (
+            "what is its status",
+            "what is its total amount",
+            "what is the total amount",
+            "how much did i pay",
+            "when did i place it",
+            "which product did i order",
+            "what did i order",
+            "what are the items",
+            "where is it",
+            "has it been shipped",
+            "has it been delivered",
+            "when will it arrive",
+            "show its details",
+            "tell me more about this order",
+        )
+
+        # Recognized order follow-ups take priority over
+        # incorrect product-search classification.
+        if (
+            last_order_id
+            and last_order_id.isdigit()
+            and entities.order_id is None
+            and normalized_text in order_followups
+        ):
+            entities.order_id = int(last_order_id)
+
+            # Remove unrelated product matches.
+            entities.products = []
+
+            plan = [
+                PlannedStep(Intent.ORDER_TRACK, text)
+            ]
+
+        elif plan and any(
+            step.intent != Intent.ORDER_TRACK
+            for step in plan
+        ):
+            session_service.set_context(
+                session_id,
+                last_order_id="",
+            )
+    #Resolver code
     if not plan or any(step.intent in PRODUCT_INTENTS for step in plan):
         _resolve_products(db, session_id, parsed.text, entities, plan)
+    # Prefer explicit product matches and valid conversation context.
     if not plan and entities.products:
-        plan = [PlannedStep(Intent.PRODUCT_SEARCH, text)]   # just a product name
+        exact_matches = [
+            product
+            for product in entities.products
+            if product.get("exact", False)
+        ]
 
+        if (
+            exact_matches
+            or entities.context_note
+            or entities.product_from_context
+        ):
+            if exact_matches:
+                entities.products = exact_matches
+
+            plan = [PlannedStep(Intent.PRODUCT_SEARCH, text)]
+
+        elif pending is None:
+            # A descriptive request may contain words that accidentally
+            # match a product name. Do not trust those partial matches.
+            if descriptive_terms(parsed.text, brands):
+                entities.products = []
+
+            else:
+                plan = [PlannedStep(Intent.PRODUCT_SEARCH, text)]
+
+    # Plain category, brand and budget searches use database filters.
+    if (
+        plan
+        and all(step.intent == Intent.PRODUCT_SEARCH for step in plan)
+        and not entities.context_note
+        and not entities.product_from_context
+        and not any(
+            product.get("exact", False)
+            for product in entities.products
+        )
+        and not descriptive_terms(parsed.text, brands)
+    ):
+        entities.products = []
+
+    # Let the LLM understand requests that the rules could not resolve.
+    if not plan and pending is None and intent_llm_service.is_enabled():
+        plan = _llm_plan(
+            db,
+            user,
+            text,
+            history or [],
+            entities,
+            brands,
+        )
     # Unknown intent
     if not plan:
         reply = UNKNOWN_REPLY

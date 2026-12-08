@@ -16,3 +16,4 @@ anthropic>=0.40
 pypdf
 python-multipart
 fastembed
+groq

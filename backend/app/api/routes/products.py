@@ -9,7 +9,11 @@ from app.schemas.product import (
     FacetsOut, ProductCreate, ProductListOut, ProductOut, ProductUpdate,
 )
 from app.services import product_service
-
+from app.api.deps import rate_limit_ip
+from app.schemas.product import ProductHit
+from app.services import product_search_service
+from app.services.embedding_service import EmbeddingError
+from app.utils.errors import fail
 router = APIRouter()
 
 
@@ -32,7 +36,33 @@ def get_products(
         db, category, q, min_price, max_price, in_stock, page, page_size,
         brand=brand, subcategory=subcategory, min_rating=min_rating, sort=sort,
     )
-
+@router.get(
+    "/semantic-search",
+    response_model=list[ProductHit],
+    summary="Search products by meaning",
+    dependencies=[Depends(rate_limit_ip("semantic", 30))],
+)
+def semantic_search(
+    q: str = Query(min_length=3, max_length=200, description="Example: good laptop for gaming"),
+    category: str | None = Query(None),
+    brand: str | None = Query(None),
+    min_price: float | None = Query(None, ge=0),
+    max_price: float | None = Query(None, ge=0),
+    in_stock: bool = Query(False),
+    limit: int = Query(8, ge=1, le=20),
+    min_similarity: float | None = Query(None, ge=0, le=1, description="0 shows every score (for tuning)"),
+    db: Session = Depends(get_db),
+):
+    try:
+        hits = product_search_service.semantic_search(
+            db, q, limit, category=category, brand=brand, min_price=min_price,
+            max_price=max_price, in_stock=in_stock, threshold=min_similarity,
+        )
+    except EmbeddingError:
+        fail(503, "EMBEDDING_UNAVAILABLE", "The embedding service is not available")
+    if hits is None:
+        fail(409, "INDEX_EMPTY", "Products are not indexed yet. Run scripts/index_products.py")
+    return hits
 
 @router.get("/facets", response_model=FacetsOut, summary="Filter options and counts")
 def get_facets(category: str | None = Query(None), db: Session = Depends(get_db)):

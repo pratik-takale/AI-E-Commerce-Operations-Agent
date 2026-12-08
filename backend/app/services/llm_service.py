@@ -1,4 +1,5 @@
-"""Write an answer from retrieved passages. Optional: used only when ANTHROPIC_API_KEY is set."""
+"""LLM service for RAG answer generation and intent classification using Groq."""
+
 import logging
 from functools import lru_cache
 
@@ -22,15 +23,20 @@ class LlmError(Exception):
 
 
 def is_enabled() -> bool:
-    return bool(settings.ANTHROPIC_API_KEY)
+    return bool(
+        settings.GROQ_API_KEY
+        and settings.GROQ_API_KEY.strip()
+    )
 
 
 @lru_cache(maxsize=1)
 def _client():
-    import anthropic
+    from groq import Groq
 
-    return anthropic.Anthropic(
-        api_key=settings.ANTHROPIC_API_KEY, timeout=settings.LLM_TIMEOUT_SECONDS, max_retries=0
+    return Groq(
+        api_key=settings.GROQ_API_KEY,
+        timeout=settings.LLM_TIMEOUT_SECONDS,
+        max_retries=0,
     )
 
 
@@ -39,26 +45,71 @@ def _escape(text: str) -> str:
     return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
-def generate_answer(question: str, passages: list[tuple[str, str]]) -> str:
-    """passages = [(title, text), ...]. Returns the model's text or raises LlmError."""
+def generate_answer(
+    question: str,
+    passages: list[tuple[str, str]],
+) -> str:
+    """passages = [(title, text), ...]. Returns model text or raises LlmError."""
+
     documents = "\n".join(
-        f'<document index="{i}" title="{_escape(title).replace(chr(34), chr(39))}">\n{_escape(text)}\n</document>'
+        f'<document index="{i}" title="{_escape(title).replace(chr(34), chr(39))}">\n'
+        f'{_escape(text)}\n</document>'
         for i, (title, text) in enumerate(passages, start=1)
     )
-    prompt = f"<documents>\n{documents}\n</documents>\n\n<question>\n{_escape(question)}\n</question>"
+
+    prompt = (
+        f"<documents>\n{documents}\n</documents>\n\n"
+        f"<question>\n{_escape(question)}\n</question>"
+    )
+
+    return complete(
+        SYSTEM_PROMPT,
+        prompt,
+        max_tokens=300,
+    )
+
+
+def complete(
+    system: str,
+    prompt: str,
+    max_tokens: int = 300,
+) -> str:
+    """One plain completion. Raises LlmError on any failure."""
+
+    if not is_enabled():
+        raise LlmError("Groq API key is not configured")
+
     try:
-        response = _client().messages.create(
-            model=settings.LLM_MODEL,
-            max_tokens=300,
+        response = _client().chat.completions.create(
+            model=settings.GROQ_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": system,
+                },
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
+            ],
             temperature=0,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
+            max_completion_tokens=max_tokens + 512,
+            reasoning_effort="low",
+            include_reasoning=False,
+            stream=False,
         )
+
+        text = (response.choices[0].message.content or "").strip()
+
     except Exception as exc:
-        logger.warning("LLM call failed: %s", type(exc).__name__)   # never log keys or prompts
+        # Never log API keys or customer prompts
+        logger.warning(
+            "LLM call failed: %s",
+            type(exc).__name__,
+        )
         raise LlmError(type(exc).__name__) from exc
 
-    text = "".join(block.text for block in response.content if getattr(block, "type", "") == "text").strip()
     if not text:
         raise LlmError("empty response")
+
     return text
