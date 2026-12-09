@@ -187,3 +187,19 @@ class ProductEmbedding(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+class AgentLog(Base):
+    """One row per agent step of a chat message. The message text is never stored."""
+    __tablename__ = "agent_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(32), index=True)    # groups the steps of one chat message
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(64))
+    agent: Mapped[str] = mapped_column(String(30), index=True)
+    intent: Mapped[str] = mapped_column(String(40), index=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)        # time of this step
+    total_ms: Mapped[int] = mapped_column(Integer, default=0)          # time of the whole message
+    error: Mapped[str | None] = mapped_column(String(200))             # an error type or code, never user text
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
