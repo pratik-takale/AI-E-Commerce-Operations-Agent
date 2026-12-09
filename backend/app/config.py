@@ -62,7 +62,9 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024
     MAX_PDF_PAGES: int = 100
     MAX_CHUNKS_PER_DOCUMENT: int = 400
-
+    # Admin image uploads
+    UPLOAD_DIR: str = "uploads"                 # relative paths are resolved from the backend folder
+    MAX_IMAGE_BYTES: int = 2 * 1024 * 1024
     # Conversation memory and limits
     CONTEXT_MAX_MESSAGES: int = 10
     CONTEXT_MAX_TOKENS: int = 1500
