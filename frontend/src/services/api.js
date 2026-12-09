@@ -7,6 +7,8 @@ export const tokenStorage = {
   set: (token) => localStorage.setItem(TOKEN_KEY, token),
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
+// Uploaded images are stored on the backend and referenced as /media/...; other URLs stay as they are
+export const mediaUrl = (url) => (url && url.startsWith("/media/") ? `${BASE_URL}${url}` : url);
 
 export class ApiError extends Error {
   constructor(status, code, message, details = null) {
@@ -52,15 +54,18 @@ function parseError(status, body) {
   }
   return new ApiError(status, "ERROR", `Request failed (${status})`);
 }
-
-export async function request(path, { method = "GET", params, body, auth = true, signal } = {}) {
+export async function request(path, { method = "GET", params, body, form, auth = true, signal } = {}) {
   const headers = { Accept: "application/json" };
+
   if (auth) {
     const token = tokenStorage.get();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
+
   let payload;
-  if (body !== undefined) {
+  if (form !== undefined) {
+    payload = form; // multipart: the browser sets the Content-Type header, including the boundary
+  } else if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }

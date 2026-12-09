@@ -1,5 +1,6 @@
-import { useState } from "react";
-
+// import { useState } from "react";
+import { useEffect, useState } from "react";
+import { mediaUrl } from "../../services/api";
 const THEMES = {
   Smartphones: ["#4f46e5", "#818cf8"],
   Laptops: ["#0f766e", "#5eead4"],
@@ -64,14 +65,15 @@ export default function ProductImage({ product, size = "card" }) {
     return (
       <img
         className={`pimg pimg-${size}`}
-        src={product.image_url}
+        src={mediaUrl(product.image_url)}
         alt={product.name}
         loading="lazy"
         onError={() => setBroken(true)}
       />
     );
   }
-
+  // A new image (for example after an admin edit) gets a fresh chance to load
+  useEffect(() => setBroken(false), [product.image_url]);
   const [from, to] = THEMES[product.category] || ["#64748b", "#cbd5e1"];
   const gradientId = `g-${String(product.category || "x").replace(/\W/g, "")}`;
   return (

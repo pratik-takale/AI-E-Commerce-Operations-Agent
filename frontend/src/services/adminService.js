@@ -6,4 +6,6 @@ export const adminService = {
   customers: (params, signal) => request("/admin/customers", { params, signal }),
   inventory: (params, signal) => request("/admin/inventory", { params, signal }),
   categories: (signal) => request("/admin/categories", { signal }),
+    reindexProducts: (force = false) =>
+    request("/admin/reindex-products", { method: "POST", params: force ? { force: true } : undefined }),
 };
