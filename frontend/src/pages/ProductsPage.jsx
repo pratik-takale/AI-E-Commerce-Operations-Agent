@@ -1,148 +1,195 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DataTable from "../components/DataTable";
 import ErrorMessage from "../components/ErrorMessage";
 import FormField from "../components/FormField";
-import Modal from "../components/Modal";
 import PageHeader from "../components/PageHeader";
-import Pagination from "../components/Pagination";
-import StatusBadge from "../components/StatusBadge";
 import { useToast } from "../context/ToastContext";
-import { useDebounce } from "../hooks/useDebounce";
 import { useFetch } from "../hooks/useFetch";
-import { adminService } from "../services/adminService";
-import { productService } from "../services/productService";
-import { PAGE_SIZE } from "../utils/constants";
-import { formatCurrency } from "../utils/format";
+import { documentService } from "../services/documentService";
+import { formatDate } from "../utils/format";
 
-const EMPTY_FORM = { name: "", description: "", price: "", category: "", initial_stock: "0", reorder_level: "10" };
+const SOURCES = ["policy", "faq", "manual", "product"];
+const EXTENSIONS = [".pdf", ".txt", ".md"];
+const MAX_BYTES = 5 * 1024 * 1024;   // same limit as the backend
 
-function validate(form, isEdit) {
-  const errors = {};
-  if (form.name.trim().length < 2) errors.name = "Name must be at least 2 characters";
-  else if (form.name.trim().length > 200) errors.name = "Name can have at most 200 characters";
-  if (form.description.trim().length < 5) errors.description = "Description must be at least 5 characters";
-  const price = Number(form.price);
-  if (form.price === "" || !Number.isFinite(price) || price < 0) errors.price = "Enter a valid price (0 or more)";
-  if (form.category.trim().length < 2) errors.category = "Category must be at least 2 characters";
-  if (!isEdit) {
-    if (!/^\d+$/.test(form.initial_stock)) errors.initial_stock = "Enter a whole number (0 or more)";
-    if (!/^\d+$/.test(form.reorder_level)) errors.reorder_level = "Enter a whole number (0 or more)";
-  }
-  return errors;
-}
-
-function ProductForm({ product, categories, onClose, onSaved }) {
+function UploadCard({ onUploaded }) {
   const toast = useToast();
-  const isEdit = Boolean(product);
-  const [form, setForm] = useState(
-    isEdit
-      ? { ...EMPTY_FORM, name: product.name, description: product.description, price: String(product.price), category: product.category }
-      : EMPTY_FORM
-  );
-  const [errors, setErrors] = useState({});
-  const [formError, setFormError] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const fileInput = useRef(null);
+  const [file, setFile] = useState(null);
+  const [title, setTitle] = useState("");
+  const [source, setSource] = useState("policy");
+  const [agreed, setAgreed] = useState(false);
+  const [error, setError] = useState(null);
+  const [uploading, setUploading] = useState(false);
 
-  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  function pick(event) {
+    const chosen = event.target.files?.[0] || null;
+    setError(null);
+    if (chosen) {
+      const lower = chosen.name.toLowerCase();
+      if (!EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+        setError(new Error("Only PDF, TXT and MD files are supported."));
+        event.target.value = "";
+        setFile(null);
+        return;
+      }
+      if (chosen.size > MAX_BYTES) {
+        setError(new Error("The file must be 5 MB or smaller."));
+        event.target.value = "";
+        setFile(null);
+        return;
+      }
+    }
+    setFile(chosen);
+  }
 
   async function submit(event) {
     event.preventDefault();
-    const found = validate(form, isEdit);
-    setErrors(found);
-    if (Object.keys(found).length) return;
+    if (!file) return setError(new Error("Choose a file first."));
+    if (title.trim().length > 200) return setError(new Error("The title can have at most 200 characters."));
+    if (!agreed) return setError(new Error("Please confirm that this document is meant for customers."));
 
-    const base = {
-      name: form.name.trim(),
-      description: form.description.trim(),
-      price: Number(form.price),
-      category: form.category.trim(),
-    };
-    setSaving(true);
-    setFormError(null);
+    const form = new FormData();
+    form.append("file", file);
+    if (title.trim()) form.append("title", title.trim());
+    form.append("source", source);
+
+    setUploading(true);
+    setError(null);
     try {
-      if (isEdit) await productService.update(product.id, base);
-      else await productService.create({ ...base, initial_stock: Number(form.initial_stock), reorder_level: Number(form.reorder_level) });
-      toast.success(isEdit ? "Product updated" : "Product created");
-      onSaved();
+      const result = await documentService.upload(form);
+      toast.success(`"${result.title}" indexed (${result.chunks} chunks)`);
+      setFile(null);
+      setTitle("");
+      setAgreed(false);
+      if (fileInput.current) fileInput.current.value = "";
+      onUploaded();
     } catch (err) {
-      setFormError(err);
+      setError(err);
     } finally {
-      setSaving(false);
+      setUploading(false);
     }
   }
 
   return (
-    <Modal
-      title={isEdit ? `Edit product #${product.id}` : "Add product"}
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
-          <button type="submit" form="product-form" className="btn btn-primary" disabled={saving}>{saving ? "Saving..." : "Save"}</button>
-        </>
-      }
-    >
-      <form id="product-form" onSubmit={submit} noValidate>
-        <ErrorMessage error={formError} />
-        <FormField label="Name" error={errors.name}>
-          <input value={form.name} onChange={set("name")} maxLength={200} autoFocus />
+    <form className="card section" onSubmit={submit} noValidate>
+      <h2>Upload a document</h2>
+      <ErrorMessage error={error} />
+      <div className="form-row">
+        <FormField label="File (PDF, TXT or MD, up to 5 MB)">
+          <input ref={fileInput} type="file" accept=".pdf,.txt,.md" onChange={pick} disabled={uploading} />
         </FormField>
-        <FormField label="Description" error={errors.description}>
-          <textarea rows={3} value={form.description} onChange={set("description")} />
+        <FormField label="Type">
+          <select value={source} onChange={(e) => setSource(e.target.value)} disabled={uploading}>
+            {SOURCES.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
         </FormField>
-        <div className="form-row">
-          <FormField label="Price (INR)" error={errors.price}>
-            <input type="number" min="0" step="0.01" value={form.price} onChange={set("price")} />
-          </FormField>
-          <FormField label="Category" error={errors.category}>
-            <input list="category-list" value={form.category} onChange={set("category")} />
-            <datalist id="category-list">
-              {categories.map((c) => <option key={c} value={c} />)}
-            </datalist>
-          </FormField>
-        </div>
-        {!isEdit && (
-          <div className="form-row">
-            <FormField label="Initial stock" error={errors.initial_stock}>
-              <input type="number" min="0" step="1" value={form.initial_stock} onChange={set("initial_stock")} />
-            </FormField>
-            <FormField label="Reorder level" error={errors.reorder_level} hint="Low-stock warning at or below this">
-              <input type="number" min="0" step="1" value={form.reorder_level} onChange={set("reorder_level")} />
-            </FormField>
-          </div>
-        )}
-        {isEdit && <p className="muted small">Change stock on the Inventory page.</p>}
-      </form>
-    </Modal>
+      </div>
+      <FormField label="Title (optional)" hint="Shown in the sources of an answer. Defaults to the file name.">
+        <input value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} disabled={uploading} />
+      </FormField>
+      <label className="check">
+        <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} disabled={uploading} />
+        This document is meant for customers. Its content can appear in answers (no internal or confidential files).
+      </label>
+      <button type="submit" className="btn btn-primary" disabled={uploading}>
+        {uploading ? "Uploading and indexing... please wait" : "Upload and index"}
+      </button>
+    </form>
   );
 }
 
-export default function ProductsPage() {
-  const toast = useToast();
-  const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("");
-  const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState(null); // null = closed, {} = new, product = edit
-  const [deleting, setDeleting] = useState(null);
+function TestPanel() {
+  const [question, setQuestion] = useState("");
+  const [minSimilarity, setMinSimilarity] = useState("0");
+  const [mode, setMode] = useState(null);       // "search" | "ask"
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const q = useDebounce(search.trim(), 400);
-  const searchTerm = q.length >= 2 ? q : ""; // the backend needs at least 2 characters
+  async function run(kind) {
+    const text = question.trim();
+    if (text.length < 3) return setError(new Error("Type at least 3 characters."));
+    const threshold = Number(minSimilarity);
+    if (kind === "search" && (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)) {
+      return setError(new Error("Minimum similarity must be between 0 and 1."));
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const data = kind === "search"
+        ? await documentService.search({ query: text, top_k: 5, min_similarity: threshold })
+        : await documentService.ask(text);
+      setMode(kind);
+      setResult(data);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  const products = useFetch(
-    (signal) => productService.list({ q: searchTerm, category, page, page_size: PAGE_SIZE }, signal),
-    [searchTerm, category, page]
+  return (
+    <section className="card section">
+      <h2>Test the knowledge base</h2>
+      <p className="muted small">
+        "Search chunks" shows the closest passages with their scores (use 0 to see every score and decide
+        RAG_MIN_SIMILARITY). "Ask" shows exactly what a customer would get.
+      </p>
+      <ErrorMessage error={error} />
+      <FormField label="Question">
+        <input value={question} maxLength={500} placeholder="How many days do I have to request a refund?"
+          onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run("ask")} />
+      </FormField>
+      <div className="inline-form">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => run("ask")}>Ask</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => run("search")}>Search chunks</button>
+        <input type="number" min="0" max="1" step="0.05" value={minSimilarity} style={{ width: 110 }}
+          onChange={(e) => setMinSimilarity(e.target.value)} aria-label="Minimum similarity for chunk search" />
+      </div>
+      {busy && <p className="muted">Working...</p>}
+
+      {result && mode === "ask" && (
+        <div className="result-item">
+          <div>
+            <span className={result.found ? "badge badge-ok" : "badge badge-warn"}>{result.found ? "Answer found" : "Not found"}</span>{" "}
+            <span className="badge badge-muted">{result.mode}</span>
+          </div>
+          <div className="pre">{result.answer}</div>
+        </div>
+      )}
+      {result && mode === "search" && (
+        <>
+          <p className="muted small">Minimum similarity used: {result.threshold}. Results: {result.results.length}</p>
+          {result.results.length === 0 && <p className="muted">No passage above this score.</p>}
+          {result.results.map((r) => (
+            <div className="result-item" key={`${r.doc_id}-${r.chunk_index}`}>
+              <strong>{r.title}</strong>{" "}
+              <span className="badge badge-info">score {r.similarity.toFixed(3)}</span>{" "}
+              <span className="muted small">{r.filename}{r.page_number != null ? `, page ${r.page_number}` : ""}, chunk {r.chunk_index}</span>
+              <div className="pre small">{r.text.length > 500 ? `${r.text.slice(0, 500)}...` : r.text}</div>
+            </div>
+          ))}
+        </>
+      )}
+    </section>
   );
-  const categories = useFetch((signal) => adminService.categories(signal), []);
+}
+
+export default function DocumentsPage() {
+  const toast = useToast();
+  const { data, loading, error, reload } = useFetch((signal) => documentService.list(signal), []);
+  const [deleting, setDeleting] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   async function confirmDelete() {
     setBusy(true);
     try {
-      await productService.remove(deleting.id);
-      toast.success("Product removed");
+      await documentService.remove(deleting.doc_id);
+      toast.success("Document deleted");
       setDeleting(null);
-      products.reload();
+      reload();
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -151,61 +198,36 @@ export default function ProductsPage() {
   }
 
   const columns = [
+    { key: "title", header: "Title", render: (d) => <strong>{d.title}</strong> },
+    { key: "filename", header: "File", render: (d) => d.filename || "-" },
+    { key: "source", header: "Type", render: (d) => <span className="badge badge-muted">{d.source}</span> },
     {
-      key: "name", header: "Product",
-      render: (p) => (
-        <div>
-          <strong>{p.name}</strong> {p.is_demo && <span className="badge badge-muted">demo</span>}
-          <div className="muted small clamp">{p.description}</div>
-        </div>
+      key: "chunks", header: "Chunks", className: "num",
+      render: (d) => (
+        <span title="Chunks with an embedding / all chunks">
+          {d.embedded_chunks}/{d.chunks}
+          {d.embedded_chunks < d.chunks && <span className="badge badge-warn"> not indexed</span>}
+        </span>
       ),
     },
-    { key: "category", header: "Category" },
-    { key: "price", header: "Price", className: "num", render: (p) => formatCurrency(p.price) },
-    { key: "stock", header: "Stock", render: (p) => <><StatusBadge value={p.stock_status} /> <span className="muted">({p.quantity})</span></> },
-    {
-      key: "actions", header: "", className: "actions",
-      render: (p) => (
-        <>
-          <button type="button" className="btn btn-small" onClick={() => setEditing(p)}>Edit</button>
-          <button type="button" className="btn btn-small btn-danger-outline" onClick={() => setDeleting(p)}>Delete</button>
-        </>
-      ),
-    },
+    { key: "embedding_model", header: "Model", render: (d) => <span className="muted small">{d.embedding_model || "-"}</span> },
+    { key: "created_at", header: "Uploaded", render: (d) => formatDate(d.created_at) },
+    { key: "actions", header: "", className: "actions", render: (d) => <button type="button" className="btn btn-small btn-danger-outline" onClick={() => setDeleting(d)}>Delete</button> },
   ];
 
-  const data = products.data;
   return (
     <>
-      <PageHeader
-        title="Products"
-        subtitle="Manage the catalog"
-        actions={<button type="button" className="btn btn-primary" onClick={() => setEditing({})}>Add product</button>}
-      />
-      <div className="toolbar">
-        <input className="search" placeholder="Search products (min 2 letters)" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-        <select value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
-          <option value="">All categories</option>
-          {(categories.data || []).map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-      </div>
-      <ErrorMessage error={products.error} onRetry={products.reload} />
-      <DataTable columns={columns} rows={data?.items || []} rowKey="id" loading={products.loading} emptyText="No products match your filters" />
-      {data && <Pagination page={data.page} totalPages={data.total_pages} total={data.total} onChange={setPage} />}
-
-      {editing && (
-        <ProductForm
-          product={editing.id ? editing : null}
-          categories={categories.data || []}
-          onClose={() => setEditing(null)}
-          onSaved={() => { setEditing(null); products.reload(); categories.reload(); }}
-        />
-      )}
+      <PageHeader title="Documents" subtitle="Policies, FAQs and manuals the assistant answers from (RAG)" />
+      <UploadCard onUploaded={reload} />
+      <ErrorMessage error={error} onRetry={reload} />
+      <DataTable columns={columns} rows={data?.items || []} rowKey="doc_id" loading={loading} emptyText="No documents yet. Upload one above." />
+      <div style={{ height: 20 }} />
+      <TestPanel />
       {deleting && (
         <ConfirmDialog
-          title="Remove product"
-          message={`Remove "${deleting.name}" from the catalog? It is hidden (soft delete) and existing orders are not affected.`}
-          confirmLabel="Remove"
+          title="Delete document"
+          message={`Delete "${deleting.title}" and its ${deleting.chunks} chunks? The assistant will stop answering from it. This cannot be undone.`}
+          confirmLabel="Delete"
           danger
           busy={busy}
           onConfirm={confirmDelete}
