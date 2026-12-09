@@ -21,6 +21,7 @@ const InventoryPage = lazy(() => import("./pages/InventoryPage"));
 const OrdersPage = lazy(() => import("./pages/OrdersPage"));
 const CustomersPage = lazy(() => import("./pages/CustomersPage"));
 const SupportPage = lazy(() => import("./pages/SupportPage"));
+const DocumentsPage = lazy(() => import("./pages/DocumentsPage"));
 const ChatPage = lazy(() => import("./pages/ChatPage"));
 
 export default function App() {
@@ -46,6 +47,7 @@ export default function App() {
         <Route path="orders" element={<OrdersPage />} />
         <Route path="customers" element={<CustomersPage />} />
         <Route path="support" element={<SupportPage />} />
+        <Route path="documents" element={<DocumentsPage />} />
         <Route path="chat" element={<ChatPage />} />
       </Route>
 

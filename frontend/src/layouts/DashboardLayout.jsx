@@ -16,6 +16,7 @@ const NAV = [
   { to: "/admin/orders", label: "Orders" },
   { to: "/admin/customers", label: "Customers" },
   { to: "/admin/support", label: "Support" },
+  { to: "/admin/documents", label: "Documents" },
   { to: "/admin/chat", label: "AI Chat" },
 ];
 export default function DashboardLayout() {
