@@ -10,9 +10,21 @@ def test_normal_flow_is_allowed():
     assert can_transition(OrderStatus.SHIPPED, OrderStatus.DELIVERED)
 
 
-def test_cannot_skip_or_go_back():
-    assert not can_transition(OrderStatus.PENDING, OrderStatus.DELIVERED)
+def test_forward_status_skipping_is_allowed():
+    assert can_transition(OrderStatus.PENDING, OrderStatus.PROCESSING)
+    assert can_transition(OrderStatus.PENDING, OrderStatus.SHIPPED)
+    assert can_transition(OrderStatus.PENDING, OrderStatus.DELIVERED)
+    assert can_transition(OrderStatus.CONFIRMED, OrderStatus.SHIPPED)
+    assert can_transition(OrderStatus.CONFIRMED, OrderStatus.DELIVERED)
+    assert can_transition(OrderStatus.PROCESSING, OrderStatus.DELIVERED)
+
+
+def test_cannot_go_back():
+    assert not can_transition(OrderStatus.CONFIRMED, OrderStatus.PENDING)
+    assert not can_transition(OrderStatus.PROCESSING, OrderStatus.CONFIRMED)
+    assert not can_transition(OrderStatus.SHIPPED, OrderStatus.PROCESSING)
     assert not can_transition(OrderStatus.SHIPPED, OrderStatus.PENDING)
+    assert not can_transition(OrderStatus.DELIVERED, OrderStatus.SHIPPED)
 
 
 def test_final_states_cannot_change():

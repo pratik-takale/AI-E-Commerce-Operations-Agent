@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query,UploadFile, File
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
@@ -8,6 +8,8 @@ from app.database import get_db
 from app.schemas.admin import AdminOrderListOut, CustomerListOut, InventoryListOut, StatsOut
 from app.services import admin_service
 from app.utils.order_status import OrderStatus
+from app.config import settings
+from app.services import image_service
 
 from app.services import product_index_service 
 from app.services.embedding_service import EmbeddingError
@@ -63,3 +65,8 @@ def reindex_products(force: bool = Query(False), db: Session = Depends(get_db)):
         return product_index_service.index_products(db, force=force)
     except EmbeddingError:
         fail(503, "EMBEDDING_UNAVAILABLE", "The embedding service is not available")
+@router.post("/uploads/product-image", summary="Upload a product image")
+def upload_product_image(file: UploadFile = File(...)):
+    # Read at most limit + 1 bytes, so an oversized file is detected without loading all of it
+    data = file.file.read(settings.MAX_IMAGE_BYTES + 1)
+    return {"url": image_service.save_product_image(data)}

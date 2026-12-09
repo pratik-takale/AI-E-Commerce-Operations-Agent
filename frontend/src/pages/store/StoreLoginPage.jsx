@@ -80,7 +80,7 @@ export default function StoreLoginPage() {
             {mode === "login" ? "Create an account" : "Sign in"}
           </button>
         </p>
-        <p className="muted small">Demo customer: rahul@demo.example.com / Demo@1234 (local demo data only)</p>
+        {/* <p className="muted small">Demo customer: rahul@demo.example.com / Demo@1234 (local demo data only)</p> */}
       </form>
     </div>
   );

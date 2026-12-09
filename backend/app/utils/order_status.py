@@ -10,14 +10,31 @@ class OrderStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-
 ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
-    OrderStatus.PENDING: {OrderStatus.CONFIRMED, OrderStatus.CANCELLED},
-    OrderStatus.CONFIRMED: {OrderStatus.PROCESSING, OrderStatus.CANCELLED},
-    OrderStatus.PROCESSING: {OrderStatus.SHIPPED, OrderStatus.CANCELLED},
-    OrderStatus.SHIPPED: {OrderStatus.DELIVERED, OrderStatus.CANCELLED},
-    OrderStatus.DELIVERED: set(),   
-    OrderStatus.CANCELLED: set(),   
+    OrderStatus.PENDING: {
+        OrderStatus.CONFIRMED,
+        OrderStatus.PROCESSING,
+        OrderStatus.SHIPPED,
+        OrderStatus.DELIVERED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.CONFIRMED: {
+        OrderStatus.PROCESSING,
+        OrderStatus.SHIPPED,
+        OrderStatus.DELIVERED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.PROCESSING: {
+        OrderStatus.SHIPPED,
+        OrderStatus.DELIVERED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.SHIPPED: {
+        OrderStatus.DELIVERED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.DELIVERED: set(),
+    OrderStatus.CANCELLED: set(),
 }
 
 
@@ -26,9 +43,9 @@ def can_transition(current: OrderStatus, new: OrderStatus) -> bool:
 
 
 class CancellationDecision(str, Enum):
-    DIRECT = "direct"                  
-    NEEDS_APPROVAL = "needs_approval" 
-    NOT_ALLOWED = "not_allowed"        
+    DIRECT = "direct"
+    NEEDS_APPROVAL = "needs_approval"
+    NOT_ALLOWED = "not_allowed"
 
 
 def cancellation_decision(status: OrderStatus) -> CancellationDecision:

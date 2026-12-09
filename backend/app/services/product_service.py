@@ -106,31 +106,38 @@ def create_product(db: Session, body: ProductCreate) -> ProductOut:
 
     return to_out(product)
 
+# These can never be cleared. Optional fields (brand, image_url, mrp...) are cleared by sending null.
+REQUIRED_FIELDS = ("name", "description", "price", "category", "specs", "highlights")
 
-def update_product(
-    db: Session, product_id: int, body: ProductUpdate
-) -> ProductOut:
-    data = body.model_dump(exclude_none=True)
 
+def update_product(db: Session, product_id: int, body: ProductUpdate) -> ProductOut:
+    data = body.model_dump(exclude_unset=True)       # only the fields the client sent
+    for key in REQUIRED_FIELDS:
+        if key in data and data[key] is None:
+            del data[key]
     if not data:
-        raise HTTPException(
-            status_code=400,
-            detail="Send at least one field to update"
-        )
+        raise HTTPException(status_code=400, detail="Send at least one field to update")
 
     product = product_repository.get_by_id(db, product_id)
-
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
+    # MRP must not be lower than the selling price (checked with the values after this update)
+    new_price = float(data.get("price", product.price))
+    if "mrp" in data:
+        new_mrp = data["mrp"]
+    else:
+        new_mrp = float(product.mrp) if product.mrp is not None else None
+    if new_mrp is not None and new_mrp < new_price:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "MRP_BELOW_PRICE", "message": "MRP cannot be lower than the selling price"},
+        )
+
     updated = product_repository.update(db, product, data)
-
-    product_index_service.index_product_safely(db, product_id)
-
     cache_service.invalidate_products([product_id])
-
+    product_index_service.index_product_safely(db, product_id)   # refresh the search embedding
     return to_out(updated)
-
 
 def delete_product(db: Session, product_id: int) -> None:
     product = product_repository.get_by_id(db, product_id)

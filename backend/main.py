@@ -5,14 +5,16 @@ from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, chat, inventory,admin, orders, products, support ,documents
+from app.api.routes import auth, chat, inventory,admin, orders, products, support ,documents,monitoring
 from app.config import settings
 from app.database import get_db
 from app.redis_client import get_redis
 import threading
 from contextlib import asynccontextmanager
 
-from app.services import embedding_service
+from app.services import agent_log_service, embedding_service
+from fastapi.staticfiles import StaticFiles
+from app.services import image_service
 
 tags_metadata = [
     {"name": "Health", "description": "Check that the server, database and Redis are running"},
@@ -30,6 +32,8 @@ async def lifespan(app: FastAPI):
     # Load the embedding model in the background so the first question is fast
     if settings.RAG_ENABLED and settings.EMBEDDING_PROVIDER == "local":
         threading.Thread(target=embedding_service.warm_up, daemon=True).start()
+            # Remove logs older than the retention period (runs in the background)
+    threading.Thread(target=agent_log_service.purge_old, daemon=True).start()
     yield
 app = FastAPI(lifespan=lifespan,
     title=settings.APP_NAME,
@@ -50,7 +54,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if settings.ENVIRONMENT == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+# Uploaded product images are served from /media
+image_service.ensure_dirs()
+app.mount("/media", StaticFiles(directory=image_service.upload_root()), name="media")
 
 @app.exception_handler(RedisError)
 async def redis_unavailable_handler(request: Request, exc: RedisError):
@@ -97,3 +112,4 @@ app.include_router(chat.router, prefix=f"{PREFIX}/chat", tags=["Chat"])
 app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
 app.include_router(documents.router, prefix=f"{PREFIX}/documents", tags=["Documents"])
 app.include_router(admin.router, prefix=f"{PREFIX}/admin", tags=["Admin"])
+app.include_router(monitoring.router, prefix=f"{PREFIX}/admin/monitoring", tags=["Admin"])

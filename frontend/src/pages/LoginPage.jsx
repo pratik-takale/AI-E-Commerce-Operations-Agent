@@ -49,7 +49,7 @@ export default function LoginPage() {
         <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
           {submitting ? "Signing in..." : "Sign in"}
         </button>
-        <p className="muted small">Demo admin: admin@demo.example.com / Demo@1234 (local demo data only)</p>
+        {/* <p className="muted small">Demo admin: admin@demo.example.com / Demo@1234 (local demo data only)</p> */}
       </form>
     </div>
   );

@@ -17,3 +17,4 @@ pypdf
 python-multipart
 fastembed
 groq
+boto3
