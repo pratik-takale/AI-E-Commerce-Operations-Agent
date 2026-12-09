@@ -7,6 +7,8 @@ const TONES = {
   rejected: "danger", resolved: "ok", closed: "muted",
   high: "danger", medium: "warn", low: "muted",
   "In Stock": "ok", "Low Stock": "warn", "Out of Stock": "danger",
+    success: "ok", error: "danger", timeout: "danger",
+  needs_info: "info", needs_confirmation: "warn", skipped: "muted",
 };
 
 export default function StatusBadge({ value }) {

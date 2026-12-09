@@ -603,6 +603,7 @@ Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not
 | GET    | `/admin/customers`  | Admin | Customers with order count and total spent; search `q`                    |
 | GET    | `/admin/inventory`  | Admin | Stock of all products; filters `q`, `stock` (low, out, ok)                |
 | GET    | `/admin/categories` | Admin | Distinct product categories                                               |
+
 ## 19. Implementation Notes (Day 12): Electronics catalog
 
 - `GET /products` filters: category, subcategory, brand, q, min_price, max_price, min_rating, in_stock;
@@ -612,3 +613,13 @@ Modes: `llm` (ANTHROPIC_API_KEY set), `extractive` (no key or LLM failure), `not
 - Product fields added: brand, subcategory, image_url, mrp, discount_percent, rating, rating_count,
   warranty_months, specs, highlights.
 - 150 demo products (fictional brands) are created by `scripts/seed_catalog.py`; all are flagged `is_demo`.
+
+## 22. Monitoring
+
+- Every chat message writes one `agent_logs` row per agent step (agent, intent, status, step latency,
+  total message time, error type, meta.mode). A reply without agent steps is logged for `orchestrator`.
+- Message text is never stored. Logs older than `AGENT_LOG_RETENTION_DAYS` (30) are deleted at startup
+  and by `scripts/purge_agent_logs.py`. Logging runs in the background and never blocks or breaks chat.
+- `GET /admin/monitoring/summary?hours=` (1 to 720): messages, failures, average and P95 time, per agent,
+  per intent, outcomes and timeline.
+- `GET /admin/monitoring/logs?hours=&status=&agent=&page=`: `status=failures` means error or timeout.

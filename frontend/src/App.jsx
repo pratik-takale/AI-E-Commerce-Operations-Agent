@@ -13,7 +13,7 @@ const ProductDetailPage = lazy(() => import("./pages/store/ProductDetailPage"));
 const CartPage = lazy(() => import("./pages/store/CartPage"));
 const MyOrdersPage = lazy(() => import("./pages/store/MyOrdersPage"));
 const StoreLoginPage = lazy(() => import("./pages/store/StoreLoginPage"));
-
+const MonitoringPage = lazy(() => import("./pages/MonitoringPage"));
 // Admin
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ProductsPage = lazy(() => import("./pages/ProductsPage"));
@@ -40,7 +40,9 @@ export default function App() {
       <Route
         path="/admin"
         element={<ProtectedRoute role="admin" loginPath="/admin/login"><DashboardLayout /></ProtectedRoute>}
+        
       >
+      <Route path="monitoring" element={<MonitoringPage />} />
         <Route index element={<DashboardPage />} />
         <Route path="products" element={<ProductsPage />} />
         <Route path="inventory" element={<InventoryPage />} />

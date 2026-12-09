@@ -845,3 +845,9 @@
 .img-preview { width: 120px; height: 120px; object-fit: cover; border: 1px dashed var(--border); border-radius: 10px; background: var(--muted-bg); display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
 .img-actions { flex: 1; min-width: 220px; display: grid; gap: 6px; }
 .result-item { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 10px; display: grid; gap: 6px; }
+
+/* Monitoring */
+.timeline { display: flex; align-items: flex-end; gap: 3px; height: 120px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.tl-col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 4px; }
+.tl-bar { width: 100%; background: var(--primary); border-radius: 3px 3px 0 0; display: flex; align-items: flex-end; min-height: 3px; }
+.tl-fail { width: 100%; background: var(--danger); border-radius: 3px 3px 0 0; }

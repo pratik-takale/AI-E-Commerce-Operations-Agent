@@ -2,10 +2,28 @@ export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", 
 
 // Mirrors the backend rules (utils/order_status.py). The backend is the source of truth.
 export const ORDER_TRANSITIONS = {
-  pending: ["confirmed", "cancelled"],
-  confirmed: ["processing", "cancelled"],
-  processing: ["shipped", "cancelled"],
-  shipped: ["delivered", "cancelled"],
+  pending: [
+    "confirmed",
+    "processing",
+    "shipped",
+    "delivered",
+    "cancelled",
+  ],
+  confirmed: [
+    "processing",
+    "shipped",
+    "delivered",
+    "cancelled",
+  ],
+  processing: [
+    "shipped",
+    "delivered",
+    "cancelled",
+  ],
+  shipped: [
+    "delivered",
+    "cancelled",
+  ],
   delivered: [],
   cancelled: [],
 };
