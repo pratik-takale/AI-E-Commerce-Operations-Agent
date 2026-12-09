@@ -64,9 +64,8 @@ class OrchestratorResult:
 def _simple(intent: Intent, reply: str) -> OrchestratorResult:
     return OrchestratorResult(reply=reply, intents=[intent.value], agent_used="orchestrator")
 
-
-def _failed(agent: str, intent: Intent, status: AgentStatus, message: str) -> AgentResult:
-    return AgentResult(agent=agent, intent=intent.value, status=status, message=message)
+def _failed(agent: str, intent: Intent, status: AgentStatus, message: str, error: str | None = None) -> AgentResult:
+    return AgentResult(agent=agent, intent=intent.value, status=status, message=message, error=error)
 
 
 def _detail_message(exc: HTTPException) -> str:
@@ -75,6 +74,12 @@ def _detail_message(exc: HTTPException) -> str:
         return str(detail.get("message", "Request refused"))
     return str(detail)
 
+
+def _detail_code(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("code"):
+        return str(detail["code"])[:60]
+    return f"http_{exc.status_code}"
 
 # ---------- Running one agent ----------
 
@@ -104,22 +109,22 @@ def _run_step(
         result = run_with_timeout(job, settings.AGENT_TIMEOUT_SECONDS)
     except AgentTimeout:
         message = WRITE_TIMEOUT_REPLY if intent in WRITE_INTENTS else READ_TIMEOUT_REPLY
-        result = _failed(agent_name, intent, AgentStatus.TIMEOUT, message)
+        result = _failed(agent_name, intent, AgentStatus.TIMEOUT, message, "timeout")
     except HTTPException as exc:
         if exc.status_code >= 500:
             logger.error("agent=%s intent=%s failed with HTTP %s", agent_name, intent.value, exc.status_code)
-            result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR)
+            result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR, f"http_{exc.status_code}")
         else:
-            result = _failed(agent_name, intent, AgentStatus.REJECTED, _detail_message(exc))
-    except Exception:
+            result = _failed(agent_name, intent, AgentStatus.REJECTED, _detail_message(exc), _detail_code(exc))
+    except Exception as exc:
         logger.exception("agent=%s intent=%s crashed", agent_name, intent.value)
-        result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR)
+        result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR, type(exc).__name__)
 
     # Validate the result before it reaches the user
     problems = validate_result(result, user.id, user.role == "admin", agent_name)
     if problems:
         logger.warning("agent=%s intent=%s invalid result: %s", agent_name, intent.value, problems)
-        result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR)
+        result = _failed(agent_name, intent, AgentStatus.ERROR, GENERIC_ERROR, "invalid_result")
 
     result.latency_ms = int((time.perf_counter() - started) * 1000)
     # Message text is not logged on purpose (privacy)
@@ -494,7 +499,7 @@ def handle_message(
         agent_name = AGENT_FOR_INTENT[step.intent]
 
         if not is_allowed(user.role, step.intent):
-            result = _failed(agent_name, step.intent, AgentStatus.REJECTED, CUSTOMER_ONLY_REPLY)
+             result = _failed(agent_name, step.intent, AgentStatus.REJECTED, CUSTOMER_ONLY_REPLY, "permission_denied")
         elif blocked and step.intent in SENSITIVE_INTENTS:
             result = _failed(
                 agent_name, step.intent, AgentStatus.SKIPPED,

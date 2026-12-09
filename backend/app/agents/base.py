@@ -51,6 +51,7 @@ class AgentResult:
     needs_info: list[str] = field(default_factory=list)
     pending_action: dict | None = None       # set only with NEEDS_CONFIRMATION
     latency_ms: int = 0
+    error: str | None = None                 # error type or code, used for monitoring only
 
 
 def build_result(agent: str, ctx: AgentContext, status: AgentStatus, message: str, **kwargs) -> AgentResult:

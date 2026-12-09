@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     CONTEXT_MAX_MESSAGE_CHARS: int = 600
     MAX_MESSAGES_PER_CONVERSATION: int = 200
     MAX_CONVERSATIONS_PER_USER: int = 50
+    # Monitoring
+    AGENT_LOG_RETENTION_DAYS: int = 30
 
     # Allowed frontend origins (CORS)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

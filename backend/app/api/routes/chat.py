@@ -1,9 +1,10 @@
 import logging
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status, BackgroundTasks
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
-
+import uuid
+import time
 from app.agents import orchestrator
 from app.api.deps import get_current_user, rate_limit_user
 from app.config import settings
@@ -18,13 +19,9 @@ from app.schemas.chat import (
     MessagesOut,
     StepOut,
 )
-from app.services import (
-    conversation_service,
-    session_service,
-    response_language_service,
-)
+from app.services import agent_log_service, conversation_service, session_service
 from app.utils.conversation_memory import build_window
-
+from app.utils.agent_log_rows import build_rows, failure_row
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -51,31 +48,18 @@ def _update_redis_memory(
             "Redis unavailable, short-term memory not updated"
         )
 
-
-@router.post(
-    "/message",
-    response_model=ChatReply,
-    summary="Send a chat message to the agents",
-)
+@router.post("/message", response_model=ChatReply, summary="Send a chat message to the agents")
 def send_message(
     body: ChatRequest,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
-    user: User = Depends(
-        rate_limit_user(
-            "chat",
-            settings.CHAT_RATE_LIMIT_PER_MINUTE,
-        )
-    ),
+    user: User = Depends(rate_limit_user("chat", settings.CHAT_RATE_LIMIT_PER_MINUTE)),
 ):
-    # Create or continue a conversation.
-    conversation = conversation_service.open_conversation(
-        db, user, body.session_id
-    )
+    # Create or continue a conversation (ownership, size limit, restore after Redis expiry)
+    conversation = conversation_service.open_conversation(db, user, body.session_id)
+    conversation_id, session_id = conversation.id, conversation.session_id
 
-    conversation_id = conversation.id
-    session_id = conversation.session_id
-
-    # Load short-term conversation memory.
+    # Short-term memory, cut to the message and token limits
     history = build_window(
         session_service.get_history(session_id),
         settings.CONTEXT_MAX_MESSAGES,
@@ -83,99 +67,41 @@ def send_message(
         settings.CONTEXT_MAX_MESSAGE_CHARS,
     )
 
-    # Execute the appropriate agents.
-    result = orchestrator.handle_message(
-        db,
-        user,
-        session_id,
-        body.message,
-        history,
-    )
-
-    # Detect the customer's preferred language.
-    previous_language = "en"
-
+    request_id = uuid.uuid4().hex
+    started = time.perf_counter()
     try:
-        previous_language = (
-            session_service.get_context_value(
-                session_id,
-                "reply_language",
-            )
-            or "en"
+        result = orchestrator.handle_message(db, user, session_id, body.message, history)
+    except Exception as exc:
+        # Log the crash right away (background tasks do not run for error responses), then re-raise
+        agent_log_service.write_rows(
+            [failure_row(request_id, user.id, session_id, exc, int((time.perf_counter() - started) * 1000))]
         )
+        raise
+    total_ms = int((time.perf_counter() - started) * 1000)
 
-    except RedisError:
-        logger.warning(
-            "Could not read language context"
-        )
-
-    language = response_language_service.detect_language(
-        body.message,
-        previous_language,
+    # Written after the response is sent, so it adds no waiting time for the customer
+    background.add_task(
+        agent_log_service.write_rows,
+        build_rows(request_id, user.id, session_id, result.steps, result.intents, result.agent_used, total_ms),
     )
 
-    # Remember the selected language.
-    try:
-        session_service.set_context(
-            session_id,
-            reply_language=language,
-        )
-
-    except RedisError:
-        logger.warning(
-            "Could not save language context"
-        )
-
-    # Translate the final response.
-    localized_reply = response_language_service.localize_reply(
-        reply=result.reply,
-        language=language,
-        intents=result.intents,
-        steps_data=[
-            step.data for step in result.steps
-        ],
-        requires_confirmation=result.requires_confirmation,
-    )
-
-    # Save conversation history.
     notes = list(result.notes)
-
     saved = conversation_service.save_turn(
-        db,
-        conversation_id,
-        session_id,
-        body.message,
-        localized_reply,
-        result.agent_used,
+        db, conversation_id, session_id, body.message, result.reply, result.agent_used
     )
-
     if not saved:
-        notes.append(
-            "This message could not be saved to your chat history."
-        )
+        notes.append("This message could not be saved to your chat history.")
+    _update_redis_memory(session_id, body.message, result.reply, result.agent_used)
 
-    # Update Redis memory.
-    _update_redis_memory(
-        session_id,
-        body.message,
-        localized_reply,
-        result.agent_used,
-    )
-
-    # Return the final response.
     return ChatReply(
         session_id=session_id,
-        reply=localized_reply,
+        reply=result.reply,
         agent_used=result.agent_used,
         intents=result.intents,
         steps=[
             StepOut(
-                agent=s.agent,
-                intent=s.intent,
-                status=s.status.value,
-                message=s.message,
-                data=s.data,
-                latency_ms=s.latency_ms,
+                agent=s.agent, intent=s.intent, status=s.status.value,
+                message=s.message, data=s.data, latency_ms=s.latency_ms,
             )
             for s in result.steps
         ],
