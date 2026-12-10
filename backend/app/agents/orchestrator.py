@@ -7,7 +7,13 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 import re
 from app.services import session_service
-from app.agents import inventory_agent, order_agent, product_agent, support_agent
+from app.agents import (
+    inventory_agent,
+    order_agent,
+    product_agent,
+    support_agent,
+    payment_agent,
+)
 from app.agents.base import AgentContext, AgentResult, AgentStatus, Entities
 from app.agents.runtime import AgentTimeout, run_with_timeout
 from app.agents.validation import validate_result
@@ -20,6 +26,12 @@ from app.utils.intent_rules import (
     AGENT_FOR_INTENT, PRODUCT_INTENTS, SENSITIVE_INTENTS, WRITE_INTENTS,
     Intent, PlannedStep, detect_confirmation, is_allowed, parse_message,
 )
+
+from app.utils.security_rules import (
+    is_sensitive_information_request,
+    SECURITY_REPLY,
+)
+
 from app.services import intent_llm_service
 from app.utils.intent_rules import CATEGORY_PATTERNS
 from app.utils.semantic_query import descriptive_terms, find_brand
@@ -31,11 +43,22 @@ AGENTS = {
     "inventory": inventory_agent,
     "order": order_agent,
     "support": support_agent,
+    "payment": payment_agent,
+}
+
+PAYMENT_INTENTS = {
+    Intent.PAYMENT_STATUS,
+    Intent.PAYMENT_METHOD,
+    Intent.REFUND_STATUS,
+    Intent.RETURN_STATUS,
 }
 
 UNKNOWN_REPLY = (
-    "I can help you search products, check stock, place and track orders, cancel orders, "
-    "return items and raise complaints. For example: 'Is iPhone 16 in stock?' or 'Track order #12'."
+    "Welcome to TechNest! I can help you search products, "
+    "compare products, check inventory, place orders, "
+    "track orders, check payment status, track refunds, "
+    "check return status and raise support tickets. "
+    "For example: 'Payment status for order #53'."
 )
 NOTHING_TO_CONFIRM = (
     "There is nothing waiting for your confirmation. Tell me what you would like to do."
@@ -290,9 +313,35 @@ def handle_message(
 ) -> OrchestratorResult:
     """history: the newest earlier messages (already limited by tokens). The rule-based
     orchestrator uses the structured memory in Redis; an LLM classifier will read `history`."""
-    logger.info("context_messages=%d user_id=%d", len(history or []), user.id)
+
+    logger.info(
+        "context_messages=%d user_id=%d",
+        len(history or []),
+        user.id,
+    )
+
     text = message.strip()
-    pending = pending_action_service.peek(session_id, user.id)
+
+    # Security guard: block sensitive information requests
+    # before intent classification or agent execution.
+    if is_sensitive_information_request(text):
+        logger.warning(
+            "Sensitive information request blocked: user_id=%d",
+            user.id,
+        )
+
+        return OrchestratorResult(
+            reply=SECURITY_REPLY,
+            intents=["unknown"],
+            agent_used="orchestrator",
+            requires_confirmation=False,
+        )
+
+    pending = pending_action_service.peek(
+        session_id,
+        user.id,
+    )
+
 
     # Step 1: short answers to a pending confirmation
     answer = detect_confirmation(text, has_pending=pending is not None)
@@ -385,7 +434,6 @@ def handle_message(
             "what is its status",
             "what is its total amount",
             "what is the total amount",
-            "how much did i pay",
             "when did i place it",
             "which product did i order",
             "what did i order",
@@ -416,9 +464,9 @@ def handle_message(
             ]
 
         elif plan and any(
-            step.intent != Intent.ORDER_TRACK
+            step.intent not in PAYMENT_INTENTS | {Intent.ORDER_TRACK}
             for step in plan
-        ):
+            ):
             session_service.set_context(
                 session_id,
                 last_order_id="",
@@ -477,6 +525,25 @@ def handle_message(
             entities,
             brands,
         )
+
+    # Payment and refund conversation memory
+    if (
+        pending is None
+        and plan
+        and all(
+            step.intent in PAYMENT_INTENTS
+            for step in plan
+        )
+        and entities.order_id is None
+    ):
+        last_order_id = session_service.get_context_value(
+            session_id,
+            "last_order_id",
+        )
+
+        if last_order_id and last_order_id.isdigit():
+            entities.order_id = int(last_order_id)
+
     # Unknown intent
     if not plan:
         reply = UNKNOWN_REPLY

@@ -13,7 +13,7 @@ import { adminService } from "../services/adminService";
 import { orderService } from "../services/orderService";
 import { ORDER_STATUSES, ORDER_TRANSITIONS, PAGE_SIZE } from "../utils/constants";
 import { formatCurrency, formatDate, humanize } from "../utils/format";
-
+import PaymentPanel from "../components/PaymentPanel";
 function OrderDetail({ orderId, onClose, onChanged }) {
   const toast = useToast();
   const { data: order, loading, error, reload } = useFetch((signal) => orderService.get(orderId, signal), [orderId]);
@@ -58,6 +58,14 @@ function OrderDetail({ orderId, onClose, onChanged }) {
             <div className="full"><dt>Shipping address</dt><dd>{order.shipping_address || "-"}</dd></div>
           </dl>
           <DataTable columns={itemColumns} rows={order.items} rowKey="product_id" />
+          <PaymentPanel
+  orderId={order.id}
+  orderStatus={order.status}
+  onChanged={() => {
+    reload();
+    onChanged();
+  }}
+/>
 
           <div className="status-box">
             <h3>Update status</h3>

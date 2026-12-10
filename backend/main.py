@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-
+from app.api.routes import payments
 from app.api.routes import auth, chat, inventory,admin, orders, products, support ,documents,monitoring
 from app.config import settings
 from app.database import get_db
@@ -26,6 +26,10 @@ tags_metadata = [
     {"name": "Support", "description": "Support Agent, tickets and ticket workflow"},
     {"name": "Documents", "description": "Upload company documents and search them (RAG)"},
     {"name": "Admin", "description": "Dashboard statistics and admin lists"},
+    {
+    "name": "Payments",
+    "description": "Secure checkout and payment management",
+},
 ]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -113,3 +117,8 @@ app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
 app.include_router(documents.router, prefix=f"{PREFIX}/documents", tags=["Documents"])
 app.include_router(admin.router, prefix=f"{PREFIX}/admin", tags=["Admin"])
 app.include_router(monitoring.router, prefix=f"{PREFIX}/admin/monitoring", tags=["Admin"])
+app.include_router(
+    payments.router,
+    prefix=f"{PREFIX}/payments",
+    tags=["Payments"],
+)

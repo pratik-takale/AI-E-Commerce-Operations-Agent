@@ -19,7 +19,7 @@ from app.models import (
 )
 
 DEMO_NOTE = "[DEMO DATA] "
-DEMO_PASSWORD = "Demo@1234"
+DEMO_PASSWORD = "*****"
 
 
 def hash_pw(pw: str) -> str:

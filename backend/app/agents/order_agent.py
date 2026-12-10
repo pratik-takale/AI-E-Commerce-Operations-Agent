@@ -10,7 +10,7 @@ from app.models import User
 from app.repositories import inventory_repository, order_repository, product_repository
 from app.schemas.order import OrderCreate, OrderItemIn
 from app.services import order_service, session_service
-from app.utils.intent_rules import Intent
+from app.utils.intent_rules import Intent, extract_order_limit
 
 AGENT = "order"
 
@@ -51,7 +51,6 @@ def _contextual_order_reply(order, text: str) -> str | None:
     if query in (
         "what is its total amount",
         "what is the total amount",
-        "how much did i pay",
     ):
         return (
             f"The total amount of Order #{order.id} "
@@ -117,8 +116,20 @@ def _contextual_order_reply(order, text: str) -> str | None:
         )
 
     return None
+
+
 def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
     order_id = ctx.entities.order_id
+    order_limit = extract_order_limit(ctx.text)
+
+    # Resolve the latest order from the authenticated user's account.
+    if order_id is None and order_limit == 1:
+        latest = order_service.list_user_orders(
+            db, user.id, None, 1, 1
+        )
+
+        if latest.items:
+            order_id = latest.items[0].id
 
     if order_id is not None:
         # Always validate ownership using the authenticated user.
@@ -146,7 +157,7 @@ def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
             f"Items:\n{items}\n\n"
             f"{STATUS_HINTS.get(order.status, '')}"
         )
-                # Provide a focused answer for contextual follow-ups.
+        # Provide a focused answer for contextual follow-ups.
         contextual_reply = _contextual_order_reply(
             order, ctx.text
         )
@@ -177,7 +188,7 @@ def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
         )
 
     recent = order_service.list_user_orders(
-        db, user.id, None, 1, 5
+        db, user.id, None, 1, order_limit
     )
 
     if recent.total == 0:
@@ -215,7 +226,7 @@ def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
     ]
 
     message = (
-        "Here are your recent orders:\n\n"
+        f"Here are your latest {len(recent.items)} orders:\n\n"
         + "\n".join(lines)
         + "\n\nWhich order would you like to track?"
         + "\nSimply enter its order ID."

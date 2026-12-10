@@ -426,18 +426,24 @@ export default function ChatWidget() {
   }
 
   if (!chatOpen) {
-    return (
-      <button
-        type="button"
-        className="chat-fab"
-        onClick={() => openChat()}
-        aria-label="Open TechNest AI Assistant"
-      >
-        ✦ Ask AI
-      </button>
-    );
-  }
+  return (
+    <button
+      type="button"
+      className="chat-fab tn-chat-fab"
+      onClick={() => openChat()}
+      aria-label="Open TechNest AI Assistant"
+    >
+      <span className="tn-fab-icon" aria-hidden="true">
+        ✦
+      </span>
 
+      <span className="tn-fab-text">
+        <strong>Ask AI</strong>
+        <small>Shopping Assistant</small>
+      </span>
+    </button>
+  );
+}
   return (
     <section
       className="chat-widget technest-chat"

@@ -45,7 +45,7 @@
                 "header": [],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\r\n    \"email\": \"admin@demo.example.com\",\r\n    \"password\": \"Demo@1234\"\r\n}",
+                  "raw": "{\r\n    \"email\": \"admin@demo.example.com\",\r\n    \"password\": \"De1234\"\r\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -230,7 +230,7 @@
           ]
         },
         {
-          "name": "Login as Rahul",
+          "name": "Login as ****",
           "event": [
             {
               "listen": "test",
@@ -261,7 +261,7 @@
             "header": [],
             "body": {
               "mode": "raw",
-              "raw": "{\r\n    \"email\": \"rahul@demo.example.com\",\r\n    \"password\": \"Demo@1234\"\r\n}",
+              "raw": "{\r\n    \"email\": \"******mo.example.com\",\r\n    \"password\": \"Dem4\"\r\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -751,7 +751,7 @@
         "header": [],
         "body": {
           "mode": "raw",
-          "raw": "{\r\n    \"email\": \"priya@demo.example.com\",\r\n    \"password\": \"Demo@1234\"\r\n}",
+          "raw": "{\r\n    \"email\": \"*****.example.com\",\r\n    \"password\": \"Dem234\"\r\n}",
           "options": {
             "raw": {
               "language": "json"

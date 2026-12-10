@@ -25,13 +25,14 @@ READ_ONLY_INTENTS = {
     "greeting",
     "unknown",
 }
-
 MARATHI_MARKERS = (
     "मला", "माझी", "माझा", "माझे",
     "पाहिजे", "आहे", "आहेत", "मध्ये",
     "रुपयांच्या", "कुठे", "सांगा",
     "दाखवा", "किती", "नमस्कार",
-    "मिळेल", "करायचे",
+    "मिळेल", "करायचे", "झाले",
+    "झाला", "झाली", "आले", "आला",
+    "कधी", "केले", "तुमचा", "परत",
 )
 
 HINDI_MARKERS = (
@@ -255,3 +256,130 @@ def localize_reply(
     )
 
     return translated
+
+FINANCIAL_INTENTS = {
+    "payment_status",
+    "payment_method",
+    "refund_status",
+    "return_status",
+}
+
+
+FINANCIAL_LABELS = {
+    "mr": {
+        "Order": "ऑर्डर",
+        "Method": "पेमेंट पद्धत",
+        "Payment method": "पेमेंट पद्धत",
+        "Amount": "रक्कम",
+        "Payment status": "पेमेंट स्थिती",
+        "Refunded": "रिफंड पूर्ण",
+        "Paid": "पेमेंट पूर्ण",
+        "Pending": "प्रलंबित",
+        "Authorized": "अधिकृत",
+        "Failed": "अयशस्वी",
+        "Cancelled": "रद्द",
+        "Refund Pending": "रिफंड प्रलंबित",
+        "Cash on Delivery": "डिलिव्हरीच्या वेळी पेमेंट",
+        "Razorpay Online Payment": "Razorpay ऑनलाइन पेमेंट",
+        "Refund completed": "रिफंड पूर्ण",
+        "Return status for": "रिटर्न स्थिती",
+        "Ticket ID": "तिकीट आयडी",
+        "Status": "स्थिती",
+        "Open": "पुनरावलोकन बाकी",
+        "In Progress": "प्रक्रिया सुरू",
+        "Pending Approval": "मंजुरी बाकी",
+        "Approved": "मंजूर",
+        "Rejected": "नामंजूर",
+        "Resolved": "पूर्ण",
+        "Closed": "बंद",
+        "Refund has been recorded as completed.":
+            "रिफंड पूर्ण झाल्याची नोंद आहे.",
+        "Payment has been successfully recorded.":
+            "पेमेंट यशस्वी झाल्याची नोंद आहे.",
+        "Payment has not been confirmed yet.":
+            "पेमेंटची पुष्टी अजून झालेली नाही.",
+        "Your refund is pending confirmation.":
+            "तुमच्या रिफंडची पुष्टी अजून बाकी आहे.",
+        "Your refund is recorded as completed.":
+            "तुमचा रिफंड पूर्ण झाल्याची नोंद आहे.",
+        "Check your original payment account or contact support for receipt confirmation.":
+            "कृपया तुमचे मूळ पेमेंट खाते तपासा किंवा ग्राहक सेवेशी संपर्क साधा.",
+        "Order not found in your account.":
+            "ही ऑर्डर तुमच्या खात्यामध्ये सापडली नाही.",
+        "You have no orders yet.":
+            "तुम्ही अजून कोणतीही ऑर्डर केलेली नाही.",
+    },
+    "hi": {
+        "Order": "ऑर्डर",
+        "Method": "भुगतान का तरीका",
+        "Payment method": "भुगतान का तरीका",
+        "Amount": "राशि",
+        "Payment status": "भुगतान की स्थिति",
+        "Refunded": "रिफंड पूरा",
+        "Paid": "भुगतान पूरा",
+        "Pending": "लंबित",
+        "Authorized": "अधिकृत",
+        "Failed": "असफल",
+        "Cancelled": "रद्द",
+        "Refund Pending": "रिफंड लंबित",
+        "Cash on Delivery": "डिलीवरी पर भुगतान",
+        "Razorpay Online Payment": "Razorpay ऑनलाइन भुगतान",
+        "Refund completed": "रिफंड पूरा",
+        "Return status for": "रिटर्न की स्थिति",
+        "Ticket ID": "टिकट आईडी",
+        "Status": "स्थिति",
+        "Open": "समीक्षा बाकी",
+        "In Progress": "प्रक्रिया जारी",
+        "Pending Approval": "स्वीकृति बाकी",
+        "Approved": "स्वीकृत",
+        "Rejected": "अस्वीकृत",
+        "Resolved": "पूरा",
+        "Closed": "बंद",
+        "Refund has been recorded as completed.":
+            "रिफंड पूरा होने की जानकारी दर्ज है।",
+        "Payment has been successfully recorded.":
+            "सफल भुगतान की जानकारी दर्ज है।",
+        "Payment has not been confirmed yet.":
+            "भुगतान की पुष्टि अभी बाकी है।",
+        "Your refund is pending confirmation.":
+            "आपके रिफंड की पुष्टि अभी बाकी है।",
+        "Your refund is recorded as completed.":
+            "आपका रिफंड पूरा होने की जानकारी दर्ज है।",
+        "Check your original payment account or contact support for receipt confirmation.":
+            "कृपया अपना मूल भुगतान खाता जांचें या ग्राहक सेवा से संपर्क करें।",
+        "Order not found in your account.":
+            "यह ऑर्डर आपके खाते में नहीं मिला।",
+        "You have no orders yet.":
+            "आपने अभी तक कोई ऑर्डर नहीं किया है।",
+    },
+}
+
+
+def localize_financial_reply(
+    reply: str,
+    language: str,
+) -> str:
+    """Translate known financial phrases without calling an LLM."""
+
+    labels = FINANCIAL_LABELS.get(language)
+
+    if not labels:
+        return reply
+
+    pattern = re.compile(
+        r"(?<!\w)(?:"
+        + "|".join(
+            re.escape(key)
+            for key in sorted(
+                labels,
+                key=len,
+                reverse=True,
+            )
+        )
+        + r")(?!\w)"
+    )
+
+    return pattern.sub(
+        lambda match: labels[match.group(0)],
+        reply,
+    )

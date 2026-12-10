@@ -14,7 +14,7 @@ import {
   TICKET_STATUSES, TICKET_TRANSITIONS, TICKET_TYPES,
 } from "../utils/constants";
 import { formatDate, humanize } from "../utils/format";
-
+import PaymentPanel from "../components/PaymentPanel";
 function TicketForm({ ticket, onClose, onSaved }) {
   const toast = useToast();
   const [status, setStatus] = useState(ticket.status);
@@ -23,7 +23,16 @@ function TicketForm({ ticket, onClose, onSaved }) {
   const [formError, setFormError] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const nextStatuses = TICKET_TRANSITIONS[ticket.status] || [];
+  const returnTransitions = {
+  open: ["in_progress", "rejected"],
+  in_progress: ["rejected"],
+  resolved: ["closed"],
+};
+
+  const nextStatuses =
+  ticket.ticket_type === "return"
+    ? returnTransitions[ticket.status] || []
+    : TICKET_TRANSITIONS[ticket.status] || [];
   const isActive = ACTIVE_TICKET_STATUSES.includes(ticket.status);
 
   async function submit(event) {
@@ -107,6 +116,17 @@ function TicketForm({ ticket, onClose, onSaved }) {
           <textarea rows={4} maxLength={1000} value={reply} onChange={(e) => setReply(e.target.value)} />
         </FormField>
       </form>
+
+      {ticket.ticket_type === "return" &&
+        ticket.order_id && (
+          <PaymentPanel
+            orderId={ticket.order_id}
+            ticket={ticket}
+            onChanged={onSaved}
+          />
+        )}
+
+
     </Modal>
   );
 }

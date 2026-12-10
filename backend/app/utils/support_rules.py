@@ -62,11 +62,28 @@ RETURN_RE = re.compile(r"\breturn(?:ing)?\b|\bsend (?:it |this )?back\b|\bexchan
 ORDER_RE = re.compile(r"order\s*(?:no\.?|number|id)?\s*[:#]?\s*(\d{1,9})")
 HASH_RE = re.compile(r"#\s*(\d{1,9})")
 TICKET_RE = re.compile(r"ticket\s*(?:no\.?|number|id)?\s*[:#]?\s*(\d{1,9})")
-TICKET_WORD_RE = re.compile(r"\bticket\b")
+TICKET_WORD_RE = re.compile(r"\btickets?\b")
 
 STATUS_WORDS = ["status", "check", "update", "track", "progress", "resolved", "what happened", "any news"]
-MY_TICKETS_PHRASES = ["my tickets", "my complaints", "my requests"]
-
+MY_TICKETS_PHRASES = [
+    "my tickets",
+    "my ticket",
+    "my support tickets",
+    "my support ticket",
+    "my complaints",
+    "my requests",
+    "my complaint tickets",
+    "my raised tickets",
+    "my open tickets",
+    "my customer support tickets",
+    "my support requests",
+    "ticket history",
+    "support ticket history",
+    "माझे सपोर्ट तिकीट",
+    "माझ्या तक्रारी",
+    "मेरे सपोर्ट टिकट",
+    "मेरी शिकायतें",
+]
 
 # Questions about these topics are answered from the policy documents (RAG)
 POLICY_QUESTION_RE = re.compile(

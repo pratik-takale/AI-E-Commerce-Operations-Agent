@@ -1,18 +1,19 @@
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Response,HTTPException
 from sqlalchemy.orm import Session
 
 from app.agents import support_agent
 from app.api.deps import get_current_user, rate_limit_user, require_admin
 from app.config import settings
 from app.database import get_db
-from app.models import User
+from app.models import User, Order, SupportTicket
 from app.schemas.support import (
     AdminTicketUpdate, SupportMessage, SupportReply, TicketCreate,
     TicketCreated, TicketListOut, TicketOut,
 )
 from app.services import support_service
 from app.utils.ticket_workflow import TicketPriority, TicketStatus, TicketType
-
+from app.schemas.refund import ReturnCompleteRequest
+from app.services import return_service
 router = APIRouter()
 
 support_rate_limit = rate_limit_user("support", settings.CHAT_RATE_LIMIT_PER_MINUTE)
@@ -107,3 +108,61 @@ def admin_tickets(
 )
 def admin_update_ticket(ticket_id: int, body: AdminTicketUpdate, db: Session = Depends(get_db)):
     return support_service.admin_update_ticket(db, ticket_id, body)
+
+@router.post(
+    "/admin/tickets/{ticket_id}/complete-return",
+    response_model=TicketOut,
+    summary="Complete refunded return (admin)",
+    dependencies=[Depends(require_admin)],
+)
+def complete_return(
+    ticket_id: int,
+    body: ReturnCompleteRequest,
+    db: Session = Depends(get_db),
+):
+    return return_service.complete_return(
+        db=db,
+        ticket_id=ticket_id,
+        product_received=body.product_received,
+        restock=body.restock,
+    )
+@router.get(
+    "/my/order/{order_id}/return",
+    response_model=TicketOut | None,
+    summary="Get latest return request for my order",
+)
+def get_my_order_return(
+    order_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    order = (
+        db.query(Order)
+        .filter(
+            Order.id == order_id,
+            Order.user_id == user.id,
+        )
+        .first()
+    )
+
+    if order is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "ORDER_NOT_FOUND",
+                "message": "Order not found.",
+            },
+        )
+
+    ticket = (
+        db.query(SupportTicket)
+        .filter(
+            SupportTicket.order_id == order.id,
+            SupportTicket.user_id == user.id,
+            SupportTicket.ticket_type == "return",
+        )
+        .order_by(SupportTicket.id.desc())
+        .first()
+    )
+
+    return ticket

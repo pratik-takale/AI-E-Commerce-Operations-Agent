@@ -4,7 +4,18 @@ from dataclasses import dataclass, field
 
 # The LLM may only choose read-only intents. Orders, cancellations, complaints and returns
 # are matched by rules and still need confirmation.
-ALLOWED_INTENTS = {"product_search", "product_compare", "stock_check", "order_track", "faq", "unknown"}
+ALLOWED_INTENTS = {
+    "product_search",
+    "product_compare",
+    "stock_check",
+    "order_track",
+    "payment_status",
+    "payment_method",
+    "refund_status",
+    "return_status",
+    "faq",
+    "unknown",
+}
 MAX_PRICE = 10_000_000
 
 
@@ -57,7 +68,7 @@ def parse_interpretation(raw: str, brands: list[str], categories: list[str]) -> 
         return None
 
     intent = data.get("intent")
-    if intent not in ALLOWED_INTENTS:
+    if not isinstance(intent, str) or intent not in ALLOWED_INTENTS:
         return None
 
     compare = data.get("compare")

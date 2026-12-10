@@ -78,7 +78,9 @@ class Order(Base):
 
     user: Mapped["User"] = relationship(back_populates="orders")
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
-
+    payments: Mapped[list["Payment"]] = relationship(
+        back_populates="order",
+    )
 
 class OrderItem(Base):
     __tablename__ = "order_items"
@@ -203,3 +205,107 @@ class AgentLog(Base):
     error: Mapped[str | None] = mapped_column(String(200))             # an error type or code, never user text
     meta: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+class Payment(Base):
+    """Payment record for an e-commerce order."""
+
+    __tablename__ = "payments"
+
+    __table_args__ = (
+        CheckConstraint(
+            "amount >= 0",
+            name="ck_payments_amount_nonneg",
+        ),
+        CheckConstraint(
+            "payment_method IN ('cod', 'razorpay')",
+            name="ck_payments_method",
+        ),
+        CheckConstraint(
+            "payment_status IN "
+            "('pending', 'authorized', 'paid', 'failed', "
+            "'cancelled', 'refund_pending', 'refunded')",
+            name="ck_payments_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("orders.id"),
+        index=True,
+    )
+
+    payment_method: Mapped[str] = mapped_column(
+        String(20),
+        default="cod",
+    )
+
+    payment_status: Mapped[str] = mapped_column(
+        String(30),
+        default="pending",
+        index=True,
+    )
+
+    amount: Mapped[float] = mapped_column(
+        Numeric(10, 2),
+    )
+
+    currency: Mapped[str] = mapped_column(
+        String(3),
+        default="INR",
+    )
+
+    razorpay_order_id: Mapped[str | None] = mapped_column(
+        String(100),
+        unique=True,
+    )
+
+    razorpay_payment_id: Mapped[str | None] = mapped_column(
+        String(100),
+        unique=True,
+    )
+
+    razorpay_refund_id: Mapped[str | None] = mapped_column(
+        String(100),
+        unique=True,
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(
+        String(100),
+        unique=True,
+    )
+
+    failure_reason: Mapped[str | None] = mapped_column(
+        Text,
+    )
+    gateway_creation_started_at: Mapped[datetime | None] = mapped_column(
+    DateTime(timezone=True),
+    nullable=True,
+)
+
+    gateway_creation_state: Mapped[str | None] = mapped_column(
+    String(20),
+    nullable=True,
+)
+
+    paid_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+
+    refunded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    order: Mapped["Order"] = relationship(
+        back_populates="payments",
+    )

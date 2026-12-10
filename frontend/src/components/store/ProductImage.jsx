@@ -1,6 +1,7 @@
 // import { useState } from "react";
-import { useEffect, useState } from "react";
 import { mediaUrl } from "../../services/api";
+import { useEffect, useId, useState } from "react";
+
 const THEMES = {
   Smartphones: ["#4f46e5", "#818cf8"],
   Laptops: ["#0f766e", "#5eead4"],
@@ -55,39 +56,109 @@ const ICONS = {
       <rect x="93" y="154" width="14" height="26" rx="4" />
     </>
   ),
+  
 };
-
+const CATEGORY_IMAGES = {
+  Smartphones: "/images/products/smartphones.webp",
+  Laptops: "/images/products/laptops.webp",
+  Tablets: "/images/products/tablets.webp",
+  Audio: "/images/products/audio.webp",
+  Wearables: "/images/products/wearables.webp",
+  Accessories: "/images/products/accessories.webp",
+};
 /** Shows product.image_url when there is one, otherwise a generated illustration. */
-export default function ProductImage({ product, size = "card" }) {
+export default function ProductImage({
+  product,
+  size = "card",
+}) {
   const [broken, setBroken] = useState(false);
+  const [fallbackBroken, setFallbackBroken] = useState(false);
+  const gradientId = useId();
 
-  if (product.image_url && !broken) {
+  const imageUrl = product?.image_url;
+  const category = product?.category || "Accessories";
+  const name = product?.name || "Product";
+  const fallbackImage = CATEGORY_IMAGES[category];
+
+  useEffect(() => {
+    setBroken(false);
+    setFallbackBroken(false);
+  }, [imageUrl, category]);
+
+  // Priority 1: Admin uploaded image
+  if (imageUrl && !broken) {
     return (
       <img
-        className={`pimg pimg-${size}`}
-        src={mediaUrl(product.image_url)}
-        alt={product.name}
+        className={`pimg pimg-${size} tn-real-image`}
+        src={mediaUrl(imageUrl)}
+        alt={name}
         loading="lazy"
+        decoding="async"
         onError={() => setBroken(true)}
       />
     );
   }
-  // A new image (for example after an admin edit) gets a fresh chance to load
-  useEffect(() => setBroken(false), [product.image_url]);
-  const [from, to] = THEMES[product.category] || ["#64748b", "#cbd5e1"];
-  const gradientId = `g-${String(product.category || "x").replace(/\W/g, "")}`;
+
+  // Priority 2: Generic category image
+  if (fallbackImage && !fallbackBroken) {
+    return (
+      <img
+        className={`pimg pimg-${size} tn-real-image`}
+        src={fallbackImage}
+        alt={`Illustrative ${category} image`}
+        title="Illustrative category image"
+        loading="lazy"
+        decoding="async"
+        onError={() => setFallbackBroken(true)}
+      />
+    );
+  }
+
+  // Priority 3: Existing SVG fallback
+  const [from, to] =
+    THEMES[category] || ["#64748b", "#cbd5e1"];
+
   return (
-    <svg className={`pimg pimg-${size}`} viewBox="0 0 200 200" role="img" aria-label={product.name}>
+    <svg
+      className={`pimg pimg-${size}`}
+      viewBox="0 0 200 200"
+      role="img"
+      aria-label={`Illustration of ${category}`}
+    >
       <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
+        <linearGradient
+          id={gradientId}
+          x1="0"
+          y1="0"
+          x2="1"
+          y2="1"
+        >
           <stop offset="0" stopColor={from} />
           <stop offset="1" stopColor={to} />
         </linearGradient>
       </defs>
-      <rect width="200" height="200" fill={`url(#${gradientId})`} />
-      <g fill="rgba(255,255,255,.92)">{ICONS[product.category] || ICONS.Accessories}</g>
-      {product.brand && (
-        <text x="100" y="193" textAnchor="middle" fontSize="12" fill="#fff" opacity=".9">{product.brand}</text>
+
+      <rect
+        width="200"
+        height="200"
+        fill={`url(#${gradientId})`}
+      />
+
+      <g fill="rgba(255,255,255,.92)">
+        {ICONS[category] || ICONS.Accessories}
+      </g>
+
+      {product?.brand && (
+        <text
+          x="100"
+          y="193"
+          textAnchor="middle"
+          fontSize="12"
+          fill="#fff"
+          opacity=".9"
+        >
+          {product.brand}
+        </text>
       )}
     </svg>
   );

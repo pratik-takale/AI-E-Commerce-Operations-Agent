@@ -20,6 +20,10 @@ class Intent(str, Enum):
     CONFIRM = "confirm"
     DECLINE = "decline"
     UNKNOWN = "unknown"
+    PAYMENT_STATUS = "payment_status"
+    PAYMENT_METHOD = "payment_method"
+    REFUND_STATUS = "refund_status"
+    RETURN_STATUS = "return_status"
 
 
 # Which agent handles which intent (CONFIRM is routed by the pending action type)
@@ -34,6 +38,10 @@ AGENT_FOR_INTENT: dict[Intent, str] = {
     Intent.TICKET_STATUS: "support",
     Intent.FAQ: "support",
     Intent.PRODUCT_COMPARE: "product",
+    Intent.PAYMENT_STATUS: "payment",
+    Intent.PAYMENT_METHOD: "payment",
+    Intent.REFUND_STATUS: "payment",
+    Intent.RETURN_STATUS: "payment",
 }
 
 # Actions that only a customer account may perform through chat
@@ -57,7 +65,11 @@ def is_allowed(role: str, intent: Intent) -> bool:
 
 
 # ---------- Patterns ----------
-
+RECENT_ORDER_RE = re.compile(
+    r"\b(?:last|latest|recent|previous|past|most recent)"
+    r"\s+(?:(?:\d{1,3}|one|two|three|four|five|six|"
+    r"seven|eight|nine|ten)\s+)?orders?\b"
+)
 TRACK_RE = re.compile(
     r"\btrack(?:ing)?\b"
     r"|\bwhere(?:'s| is| are)?\s+(?:my\s+|the\s+)?(?:order|orders|package|parcel|delivery)\b"
@@ -150,11 +162,106 @@ def social_reply(text: str) -> str | None:
     return _SOCIAL_REPLIES.get(key) if key else None
 
 
+REFUND_STATUS_RE = re.compile(
+    r"\b(?:refund status|track refund|track my refund|"
+    r"where is my refund|where's my refund|"
+    r"refund update|status of my refund|"
+    r"when will i get my refund|"
+    r"has my refund been processed|"
+    r"refund received|money back status)\b"
+)
+
+PAYMENT_STATUS_RE = re.compile(
+    r"\b(?:payment status|track payment|"
+    r"check payment|payment successful|"
+    r"payment completed|payment failed|"
+    r"status of my payment|"
+    r"has my payment been confirmed|"
+    r"did my payment succeed|"
+    r"have i paid|how much did i pay)\b"
+)
+
+PAYMENT_METHOD_RE = re.compile(
+    r"\b(?:payment method|payment mode|"
+    r"how did i pay|which payment method)\b"
+)
+
+RETURN_STATUS_RE = re.compile(
+    r"\b(?:return status|track return|"
+    r"track my return|return update|"
+    r"status of my return|"
+    r"where is my return|"
+    r"has my return been approved)\b"
+)
+
 
 def classify_clause(clause: str) -> Intent:
+
+    raw = clause.casefold().strip()
+
+    multilingual_patterns = {
+        Intent.REFUND_STATUS: (
+            "रिफंड स्टेटस",
+            "रिफंड की स्थिति",
+            "रिफंड कब मिलेगा",
+            "माझे पैसे परत आले का",
+            "माझा रिफंड कधी मिळेल",
+            "refund kab milega",
+            "refund kadhi milel",
+        ),
+        Intent.ORDER_TRACK: (
+            "माझी शेवटची ऑर्डर",
+            "माझ्या शेवटच्या ऑर्डर",
+            "माझ्या ऑर्डर दाखवा",
+            "मेरी पिछली ऑर्डर",
+            "मेरा आखिरी ऑर्डर",
+            "मेरे ऑर्डर दिखाओ",
+            "mera last order",
+            "meri last order",
+            "maza last order",
+),
+        Intent.RETURN_STATUS: (
+            "रिटर्न स्टेटस",
+            "रिटर्न की स्थिति",
+            "मेरा रिटर्न स्टेटस",
+            "माझा रिटर्न स्टेटस",
+            "return ka status",
+        ),
+        Intent.PAYMENT_METHOD: (
+            "पेमेंट मेथड",
+            "भुगतान का तरीका",
+            "payment kaise kiya",
+        ),
+        Intent.PAYMENT_STATUS: (
+            "पेमेंट स्टेटस",
+            "भुगतान की स्थिति",
+            "पेमेंट झाले का",
+            "पेमेंट हुआ क्या",
+            "payment hua kya",
+            "payment zale ka",
+            "payment zala ka",
+        ),
+    }
+
+    for intent, phrases in multilingual_patterns.items():
+        if any(phrase in raw for phrase in phrases):
+            return intent
+
     t = support_rules.normalize(clause)
     if not t:
         return Intent.UNKNOWN
+        # Read-only financial and return tracking intents
+    if REFUND_STATUS_RE.search(t):
+        return Intent.REFUND_STATUS
+
+    if RETURN_STATUS_RE.search(t):
+        return Intent.RETURN_STATUS
+
+    if PAYMENT_METHOD_RE.search(t):
+        return Intent.PAYMENT_METHOD
+
+    if PAYMENT_STATUS_RE.search(t):
+        return Intent.PAYMENT_STATUS
 
     # Support rules first: complaints, returns, ticket status and cancellations
     support_intent = support_rules.classify_intent(t)
@@ -171,7 +278,7 @@ def classify_clause(clause: str) -> Intent:
     if COMPARE_RE.search(t):
         return Intent.PRODUCT_COMPARE
     # Order tracking must win over the generic "track order" FAQ
-    if TRACK_RE.search(t):
+    if TRACK_RE.search(t) or RECENT_ORDER_RE.search(t):
         return Intent.ORDER_TRACK
     if support_intent == S.FAQ:
         return Intent.FAQ
@@ -337,3 +444,34 @@ def parse_message(text: str, max_steps: int = 3) -> ParsedMessage:
         min_price=min_price,
         max_price=max_price,
     )
+def extract_order_limit(text: str) -> int:
+    """Extract requested order count, capped at 10."""
+    t = " ".join(text.casefold().split())
+
+    match = re.search(
+        r"\b(?:last|latest|recent|previous|past)"
+        r"\s+(\d{1,3}|one|two|three|four|five|"
+        r"six|seven|eight|nine|ten)\s+orders?\b",
+        t,
+    )
+
+    if match:
+        value = match.group(1)
+        count = int(value) if value.isdigit() else QTY_WORDS[value]
+        return max(1, min(count, 10))
+
+    if re.search(
+        r"\b(?:last|latest|recent|previous|most recent)"
+        r"\s+order\b",
+        t,
+    ):
+        return 1
+
+    if any(phrase in t for phrase in (
+        "माझी शेवटची ऑर्डर",
+        "मेरी पिछली ऑर्डर",
+        "मेरा आखिरी ऑर्डर",
+    )):
+        return 1
+
+    return 5

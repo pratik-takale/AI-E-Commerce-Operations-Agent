@@ -45,3 +45,36 @@ ALLOWED_TRANSITIONS: dict[TicketStatus, set[TicketStatus]] = {
 
 def can_transition(current: TicketStatus, new: TicketStatus) -> bool:
     return new in ALLOWED_TRANSITIONS[current]
+
+
+RETURN_TRANSITIONS: dict[
+    TicketStatus, set[TicketStatus]
+] = {
+    TicketStatus.OPEN: {
+        TicketStatus.IN_PROGRESS,
+        TicketStatus.REJECTED,
+    },
+
+    TicketStatus.IN_PROGRESS: {
+        TicketStatus.REJECTED,
+    },
+
+    TicketStatus.PENDING_APPROVAL: set(),
+
+    TicketStatus.APPROVED: set(),
+
+    TicketStatus.REJECTED: set(),
+
+    TicketStatus.RESOLVED: {
+        TicketStatus.CLOSED,
+    },
+
+    TicketStatus.CLOSED: set(),
+}
+
+
+def can_return_transition(
+    current: TicketStatus,
+    new: TicketStatus,
+) -> bool:
+    return new in RETURN_TRANSITIONS[current]

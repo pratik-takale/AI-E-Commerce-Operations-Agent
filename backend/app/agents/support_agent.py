@@ -19,6 +19,7 @@ from app.utils.intent_rules import Intent as ChatIntent
 from app.utils.order_status import CancellationDecision, OrderStatus, cancellation_decision
 from app.services import rag_service
 from app.utils.support_rules import is_hypothetical_question
+from app.services.payment_guard import ensure_order_can_cancel
 UNKNOWN_MESSAGE = (
     "I can help with complaints, returns, cancellations, ticket status and common questions. "
     "Could you tell me a bit more about what you need?"
@@ -154,20 +155,36 @@ def _handle_cancel(
         action_result="pending_approval",
     )
 
+def _handle_status(
+    db: Session,
+    user: User,
+    intent: Intent,
+    message: str,
+) -> SupportReply:
 
-def _handle_status(db: Session, user: User, intent: Intent, message: str) -> SupportReply:
     ticket_id = extract_ticket_id(message)
 
+    # Specific ticket status
     if ticket_id is not None:
-        ticket = support_service.get_ticket_for_user(db, ticket_id, user)
-
-        text = (
-            f"Ticket #{ticket.id} ({ticket.ticket_type}) is {ticket.status.replace('_', ' ')}. "
-            f"Priority: {ticket.priority}."
+        ticket = support_service.get_ticket_for_user(
+            db, ticket_id, user
         )
 
+        text = (
+            f"Support Ticket #{ticket.id}\n\n"
+            f"Type: {ticket.ticket_type.title()}\n"
+            f"Status: {ticket.status.replace('_', ' ').title()}\n"
+            f"Priority: {ticket.priority.title()}\n"
+        )
+
+        if ticket.order_id is not None:
+            text += f"Order: #{ticket.order_id}\n"
+
         if ticket.admin_reply:
-            text += f" Latest reply from support: {ticket.admin_reply}"
+            text += (
+                f"\nLatest reply from support: "
+                f"{ticket.admin_reply}"
+            )
 
         return SupportReply(
             intent=intent.value,
@@ -180,21 +197,51 @@ def _handle_status(db: Session, user: User, intent: Intent, message: str) -> Sup
             tickets=[TicketOut.model_validate(ticket)],
         )
 
-    recent = support_service.list_user_tickets(db, user, None, 1, 5)
+    # Retrieve authenticated customer's recent tickets
+    recent = support_service.list_user_tickets(
+        db, user, None, 1, 5
+    )
 
-    if recent.total == 0:
+    if not recent.items:
         return SupportReply(
             intent=intent.value,
             message="You have no support tickets yet.",
         )
 
-    return SupportReply(
-        intent=intent.value,
-        message=f"You have {recent.total} ticket(s). Here are the latest {len(recent.items)}.",
-        next_step="Send 'status of ticket <number>' for details.",
-        tickets=recent.items,
+    lines = []
+
+    for ticket in recent.items:
+        status = ticket.status.replace("_", " ").title()
+
+        order_text = (
+            f"#{ticket.order_id}"
+            if ticket.order_id is not None
+            else "Not linked"
+        )
+
+        lines.append(
+            f"Ticket #{ticket.id}\n"
+            f"Type: {ticket.ticket_type.title()}\n"
+            f"Status: {status}\n"
+            f"Priority: {ticket.priority.title()}\n"
+            f"Order: {order_text}"
+        )
+
+    response = (
+        f"You have {recent.total} support ticket(s).\n\n"
+        f"Here are your latest {len(recent.items)} tickets:\n\n"
+        + "\n\n".join(lines)
     )
 
+    return SupportReply(
+        intent=intent.value,
+        message=response,
+        next_step=(
+            f"Ask 'status of ticket #{recent.items[0].id}' "
+            "for more details."
+        ),
+        tickets=recent.items,
+    )
 
 def _handle_faq(intent: Intent, message: str) -> SupportReply:
     entry = match_faq(message)
@@ -264,54 +311,164 @@ def _to_result(ctx: AgentContext, reply: SupportReply) -> AgentResult:
     return build_result(AGENT, ctx, status, message, data=data, needs_info=list(reply.needs_info))
 
 
-def _prepare_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:
-    """Check ownership and cancellation rules first, then ask the user to confirm."""
+def _prepare_cancel(
+    db: Session,
+    user: User,
+    ctx: AgentContext,
+) -> AgentResult:
+    """
+    Validate ownership, order status and payment
+    before requesting cancellation confirmation.
+    """
+
     order_id = ctx.entities.order_id
+
     if order_id is None:
         return build_result(
-            AGENT, ctx, AgentStatus.NEEDS_INFO,
-            "Which order would you like to cancel? Please send the order number, "
+            AGENT,
+            ctx,
+            AgentStatus.NEEDS_INFO,
+            "Which order would you like to cancel? "
+            "Please send the order number, "
             "for example: cancel order #12",
             needs_info=["order_id"],
         )
 
-    # A foreign order raises 404 "Order not found" here
-    order = order_service.get_order_for_user(db, order_id, user)
-    current = OrderStatus(order.status)
-
-    if current == OrderStatus.CANCELLED:
-        return build_result(AGENT, ctx, AgentStatus.REJECTED, f"Order #{order_id} is already cancelled.")
-
-    decision = cancellation_decision(current)
-    if decision == CancellationDecision.NOT_ALLOWED:
-        return build_result(
-            AGENT, ctx, AgentStatus.REJECTED,
-            f"Order #{order_id} is already delivered, so it cannot be cancelled. "
-            f"You can ask for a return instead, for example: return order #{order_id}",
+    try:
+        # Validate order ownership
+        order = order_service.get_order_for_user(
+            db,
+            order_id,
+            user,
         )
 
-    if decision == CancellationDecision.NEEDS_APPROVAL:
-        if order_repository.find_pending_cancellation(db, order_id):
+        current = OrderStatus(order.status)
+
+        # Already cancelled
+        if current == OrderStatus.CANCELLED:
             return build_result(
-                AGENT, ctx, AgentStatus.REJECTED,
-                f"A cancellation request for order #{order_id} is already waiting for approval.",
+                AGENT,
+                ctx,
+                AgentStatus.REJECTED,
+                f"Order #{order_id} is already cancelled.",
             )
-        message = (
-            f"Order #{order_id} is {current.value}, so it cannot be cancelled immediately. "
-            "I can send a cancellation request to our team for approval. "
-            "Reply 'confirm' to send the request or 'no' to keep the order."
-        )
-    else:
-        message = (
-            f"Order #{order_id} is {current.value} and can be cancelled right away; the items go back to stock. "
-            "Reply 'confirm' to cancel it or 'no' to keep the order."
+
+        decision = cancellation_decision(current)
+
+        # Delivered orders require return workflow
+        if decision == CancellationDecision.NOT_ALLOWED:
+            return build_result(
+                AGENT,
+                ctx,
+                AgentStatus.REJECTED,
+                f"Order #{order_id} is already delivered, "
+                "so it cannot be cancelled. "
+                f"You can request a return: return order #{order_id}",
+            )
+
+        # Check payment protection for direct cancellation
+        if decision == CancellationDecision.DIRECT:
+
+            locked_order = order_repository.get_for_update(
+                db,
+                order_id,
+            )
+
+            if locked_order is None:
+                return build_result(
+                    AGENT,
+                    ctx,
+                    AgentStatus.REJECTED,
+                    "Order not found.",
+                )
+
+            db.refresh(locked_order)
+
+            if (
+                user.role != "admin"
+                and locked_order.user_id != user.id
+            ):
+                return build_result(
+                    AGENT,
+                    ctx,
+                    AgentStatus.REJECTED,
+                    "Order not found.",
+                )
+
+            if locked_order.status != current.value:
+                return build_result(
+                    AGENT,
+                    ctx,
+                    AgentStatus.REJECTED,
+                    "Order status has changed. Please try again.",
+                )
+
+            ensure_order_can_cancel(db, order_id)
+
+        # Orders requiring admin approval
+        if decision == CancellationDecision.NEEDS_APPROVAL:
+
+            if order_repository.find_pending_cancellation(
+                db,
+                order_id,
+            ):
+                return build_result(
+                    AGENT,
+                    ctx,
+                    AgentStatus.REJECTED,
+                    f"A cancellation request for order #{order_id} "
+                    "is already waiting for approval.",
+                )
+
+            message = (
+                f"Order #{order_id} is {current.value}, "
+                "so it cannot be cancelled immediately. "
+                "I can send a cancellation request to our team "
+                "for approval. "
+                "Reply 'confirm' to send the request "
+                "or 'no' to keep the order."
+            )
+
+        else:
+            message = (
+                f"Order #{order_id} is {current.value} "
+                "and is currently eligible for cancellation. "
+                "Reply 'confirm' to cancel it "
+                "or 'no' to keep the order."
+            )
+
+        pending = {
+            "type": "cancel_order",
+            "order_id": order_id,
+            "message": ctx.text[:500],
+        }
+
+        data = {
+            "order_id": order_id,
+            "order_status": current.value,
+            "user_id": order.user_id,
+        }
+
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.NEEDS_CONFIRMATION,
+            message,
+            data=data,
+            pending_action=pending,
         )
 
-    pending = {"type": "cancel_order", "order_id": order_id, "message": ctx.text[:500]}
-    data = {"order_id": order_id, "order_status": current.value, "user_id": order.user_id}
-    return build_result(
-        AGENT, ctx, AgentStatus.NEEDS_CONFIRMATION, message, data=data, pending_action=pending
-    )
+    except HTTPException as exc:
+
+        if exc.status_code >= 500:
+            raise
+
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.REJECTED,
+            _error_message(exc),
+        )
 
 
 def _confirm_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:

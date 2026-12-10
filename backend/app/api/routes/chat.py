@@ -19,6 +19,7 @@ from app.schemas.chat import (
     MessagesOut,
     StepOut,
 )
+from app.services import response_language_service as response_language
 from app.services import agent_log_service, conversation_service, session_service
 from app.utils.conversation_memory import build_window
 from app.utils.agent_log_rows import build_rows, failure_row
@@ -77,6 +78,66 @@ def send_message(
             [failure_row(request_id, user.id, session_id, exc, int((time.perf_counter() - started) * 1000))]
         )
         raise
+
+    # Detect customer language and remember it.
+    try:
+        previous_language = (
+            session_service.get_context_value(
+                session_id,
+                "language",
+            ) or "en"
+        )
+    except RedisError:
+        previous_language = "en"
+
+    language = response_language.detect_language(
+        body.message,
+        previous_language,
+    )
+
+    try:
+        session_service.set_context(
+            session_id,
+            language=language,
+        )
+    except RedisError:
+        logger.warning("Language preference could not be saved")
+
+    # Financial information uses deterministic translation.
+    if not result.requires_confirmation:
+        financial = response_language.FINANCIAL_INTENTS
+
+        if any(
+            intent in financial
+            for intent in result.intents
+        ):
+            for step in result.steps:
+                if step.intent in financial:
+                    step.message = (
+                        response_language.localize_financial_reply(
+                            step.message,
+                            language,
+                        )
+                    )
+
+            if result.steps:
+                result.reply = "\n\n".join(
+                    step.message
+                    for step in result.steps
+                )
+
+        else:
+            result.reply = response_language.localize_reply(
+                reply=result.reply,
+                language=language,
+                intents=result.intents,
+                steps_data=[
+                    step.data
+                    for step in result.steps
+                ],
+                requires_confirmation=False,
+            )
+
     total_ms = int((time.perf_counter() - started) * 1000)
 
     # Written after the response is sent, so it adds no waiting time for the customer

@@ -15,6 +15,11 @@ export default function ProductCard({ product }) {
     <article className="pcard">
       <Link to={link} className="pcard-media" aria-label={product.name}>
         <ProductImage product={product} />
+        {!product.image_url && (
+  <span className="tn-image-note">
+    Illustrative image
+  </span>
+)}
         {product.discount_percent >= 20 && <span className="pcard-tag">{product.discount_percent}% off</span>}
       </Link>
       <div className="pcard-body">

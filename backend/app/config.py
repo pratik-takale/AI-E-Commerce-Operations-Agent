@@ -86,7 +86,12 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_PUBLIC_BASE_URL: str | None = None
-
+    # ---------- Payment Gateway ----------
+    RAZORPAY_ENABLED: bool = False
+    RAZORPAY_KEY_ID: str | None = None
+    RAZORPAY_KEY_SECRET: str | None = None
+    RAZORPAY_WEBHOOK_SECRET: str | None = None
+    PAYMENT_RESERVATION_TTL_SECONDS: int = 900
     # Allowed frontend origins (CORS)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
