@@ -26,7 +26,7 @@ from app.utils.intent_rules import (
     AGENT_FOR_INTENT, PRODUCT_INTENTS, SENSITIVE_INTENTS, WRITE_INTENTS,
     Intent, PlannedStep, detect_confirmation, is_allowed, parse_message,
 )
-
+from app.utils.recommendation_rules import extract_recommendation
 from app.utils.security_rules import (
     is_sensitive_information_request,
     SECURITY_REPLY,
@@ -36,6 +36,13 @@ from app.services import intent_llm_service
 from app.utils.intent_rules import CATEGORY_PATTERNS
 from app.utils.semantic_query import descriptive_terms, find_brand
 from app.utils.intent_rules import social_reply
+from app.services import product_context
+from app.utils.query_normalizer import normalize_shopping_query
+from app.utils.search_scope import (
+    is_catalog_ranking,
+    is_previous_list_selection,
+)
+
 logger = logging.getLogger(__name__)
 
 AGENTS = {
@@ -363,7 +370,12 @@ def handle_message(
                 requires_confirmation=False,
             )
     # Step 2: understand the message (intents and entities)
-    parsed = parse_message(text, settings.MAX_PLAN_STEPS)
+        normalized_query = normalize_shopping_query(text)
+
+    parsed = parse_message(
+        normalized_query,
+        settings.MAX_PLAN_STEPS,
+    )
     entities = Entities(
         order_id=parsed.order_id,
         quantity=parsed.quantity,
@@ -472,8 +484,131 @@ def handle_message(
                 last_order_id="",
             )
     #Resolver code
-    if not plan or any(step.intent in PRODUCT_INTENTS for step in plan):
-        _resolve_products(db, session_id, parsed.text, entities, plan)
+        # Resolve contextual shopping requests.
+    if (
+        pending is None
+        and (
+            not plan
+            or all(
+                step.intent == Intent.PRODUCT_SEARCH
+                for step in plan
+            )
+        )
+    ):
+        expanded_query = product_context.apply_context(
+            session_id,
+            parsed.text,
+            entities,
+        )
+
+        if expanded_query:
+            plan = [
+                PlannedStep(
+                    Intent.PRODUCT_SEARCH,
+                    expanded_query,
+                )
+            ]
+    
+    # Smart recommendation routing.
+    recommendation_text = (
+        plan[0].text
+        if plan and all(
+            step.intent == Intent.PRODUCT_SEARCH
+            for step in plan
+        )
+        else parsed.text
+    )
+
+    preferences = extract_recommendation(
+        recommendation_text
+    )
+
+    product_search_only = (
+        bool(plan)
+        and all(
+            step.intent == Intent.PRODUCT_SEARCH
+            for step in plan
+        )
+    )
+
+    global_ranking = (
+        product_search_only
+        and is_catalog_ranking(recommendation_text)
+    )
+
+    # For a ranking request without a category,
+    # reuse the previous category, not previous product IDs.
+    if global_ranking:
+        if (
+            not entities.category
+            and not entities.brand
+            and not preferences.use_case
+        ):
+            previous_category = (
+                session_service.get_context_value(
+                    session_id,
+                    "last_product_category",
+                )
+            )
+
+            if previous_category:
+                entities.category = previous_category
+
+    recommendation_requested = (
+        preferences.mode != "default"
+        or preferences.use_case is not None
+        or preferences.in_stock
+        or preferences.min_rating is not None
+        or preferences.limit != 5
+    )
+
+    catalog_recommendation = (
+        product_search_only
+        and recommendation_requested
+        and not is_previous_list_selection(
+            recommendation_text
+        )
+        and bool(
+            entities.category
+            or entities.brand
+            or preferences.use_case
+        )
+    )
+
+    if catalog_recommendation or global_ranking:
+
+        # Keep explicit product names, but never
+        # select a previous product for global ranking.
+        matches = (
+            []
+            if entities.context_note
+            else product_resolver.resolve_products(
+                db,
+                parsed.text,
+            )
+        )
+
+        entities.products = [
+            product
+            for product in matches
+            if product.get("exact", False)
+        ]
+
+        entities.product_from_context = False
+
+    elif not plan or any(
+        step.intent in PRODUCT_INTENTS
+        for step in plan
+    ):
+        _resolve_products(
+            db,
+            session_id,
+            parsed.text,
+            entities,
+            plan,
+        )
+
+
     # Prefer explicit product matches and valid conversation context.
     if not plan and entities.products:
         exact_matches = [
@@ -586,6 +721,18 @@ def handle_message(
 
         if result.status in (AgentStatus.ERROR, AgentStatus.TIMEOUT, AgentStatus.REJECTED, AgentStatus.NEEDS_INFO):
             blocked = True
+                    # Store successful product-search context.
+            if (
+                result.agent == "product"
+                and step.intent == Intent.PRODUCT_SEARCH
+                and result.status == AgentStatus.SUCCESS
+        ):
+                product_context.remember_search(
+                session_id,
+                entities,
+                step.text,
+                result.data.get("items") or [],
+            )
         results.append(result)
     _remember_products(session_id, results)
     if new_pending is not None:

@@ -50,11 +50,11 @@ def seed():
         # Users
         admin = User(name="Demo Admin", email="admin@demo.example.com",
                      password_hash=hash_pw(DEMO_PASSWORD), role="admin")
-        rahul = User(name="Demo Customer Rahul", email="rahul@demo.example.com",
+        rahul = User(name="Demo Customer Rahul", email="****.example.com",
                      password_hash=hash_pw(DEMO_PASSWORD), role="customer")
         priya = User(name="Demo Customer Priya", email="priya@demo.example.com",
                      password_hash=hash_pw(DEMO_PASSWORD), role="customer")
-        db.add_all([admin, rahul, priya])
+        db.add_all([admin, priya])
         db.flush()
 
         # Products: (name, description, price, category, stock)

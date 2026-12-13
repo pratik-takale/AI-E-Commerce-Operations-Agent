@@ -90,8 +90,13 @@ CONTEXT_FIELDS = (
     "last_order_ids",
     "awaiting_order_id",
     "reply_language",
+    "last_product_category",
+    "last_product_brand",
+    "last_min_price",
+    "last_max_price",
+    "last_recommended_price",
+    "last_product_use_case",
 )
-
 def session_exists(session_id: str, user_id: int) -> bool:
     return get_redis().hget(_meta_key(session_id), "user_id") == str(user_id)
 

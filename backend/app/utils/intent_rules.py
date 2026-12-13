@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from enum import Enum
 from app.utils.semantic_query import COMPARE_RE
 from app.utils import support_rules
-
+from app.utils.specification_rules import (
+    extract_specifications,
+    has_specification_filters,
+)
 
 class Intent(str, Enum):
     PRODUCT_SEARCH = "product_search"
@@ -194,6 +197,28 @@ RETURN_STATUS_RE = re.compile(
     r"has my return been approved)\b"
 )
 
+RECOMMENDATION_RE = re.compile(
+    r"\b(?:best|top|recommend|suggest|ideal|"
+    r"cheapest|lowest[- ]priced?|"
+    r"highest[- ]priced?|highest[- ]rated|"
+    r"top[- ]rated|most expensive|"
+    r"most affordable|least expensive|"
+    r"minimum price|maximum price|"
+    r"costliest|priciest)\b"
+)
+
+SHOPPING_LIST_RE = re.compile(
+    r"\b(?:show|list|find|browse|search|"
+    r"looking for|look for)\b"
+)
+
+EXPLICIT_PURCHASE_RE = re.compile(
+    r"\b(?:place an order|place my order|"
+    r"create an order|buy it|order it|"
+    r"purchase it|i want to buy|"
+    r"i want to order|i would like to buy)\b"
+)
+
 
 def classify_clause(clause: str) -> Intent:
 
@@ -283,13 +308,32 @@ def classify_clause(clause: str) -> Intent:
     if support_intent == S.FAQ:
         return Intent.FAQ
 
+    
     is_question = t.split()[0] in INFO_WORDS
+
+    # Product advice must not accidentally create orders.
+    if RECOMMENDATION_RE.search(t):
+        return Intent.PRODUCT_SEARCH
+
+    if SHOPPING_LIST_RE.search(t):
+        return Intent.PRODUCT_SEARCH
+
+    if EXPLICIT_PURCHASE_RE.search(t) and not is_question:
+        return Intent.ORDER_CREATE
+
     if CREATE_RE.search(t) and not is_question:
         return Intent.ORDER_CREATE
+
     if STOCK_RE.search(t):
         return Intent.STOCK_CHECK
+
     if SEARCH_RE.search(t):
         return Intent.PRODUCT_SEARCH
+    if has_specification_filters(
+        extract_specifications(t)
+    ):
+        return Intent.PRODUCT_SEARCH
+
     return Intent.UNKNOWN
 
 

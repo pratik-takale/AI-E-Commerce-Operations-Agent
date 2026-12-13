@@ -9,7 +9,12 @@ from app.services.embedding_service import EmbeddingError
 from app.utils.intent_rules import Intent
 from app.utils.product_compare import build_comparison
 from app.utils.semantic_query import descriptive_terms, split_compare_names
-
+from app.utils.specification_rules import (
+    extract_specifications,
+    has_specification_filters,
+)
+from app.services import recommendation_service
+from app.utils.recommendation_rules import extract_recommendation
 AGENT = "product"
 MAX_ITEMS = 5
 
@@ -18,7 +23,40 @@ def run(db: Session, user: User, ctx: AgentContext) -> AgentResult:
     if ctx.intent == Intent.PRODUCT_COMPARE:
         return _compare(db, ctx)
 
+    
     e = ctx.entities
+
+    preferences = extract_recommendation(ctx.text)
+    specifications = extract_specifications(ctx.text)
+
+    strict_specs = has_specification_filters(
+        specifications
+    )
+
+    exact_products = [
+        product
+        for product in e.products
+        if product.get("exact", False)
+    ]
+
+    structured_search = (
+        preferences.mode != "default"
+        or preferences.use_case is not None
+        or preferences.in_stock
+        or preferences.min_rating is not None
+        or preferences.limit != MAX_ITEMS
+        or strict_specs
+    )
+
+    if strict_specs:
+        # Preserve explicitly named products while
+        # enforcing every requested specification.
+        e.products = exact_products
+        return _recommend(db, ctx)
+
+    if structured_search and not exact_products:
+        e.products = []
+        return _recommend(db, ctx)
     semantic = False
     fallback = False
 
@@ -315,4 +353,191 @@ def _compare(db: Session, ctx: AgentContext) -> AgentResult:
         AgentStatus.SUCCESS,
         message,
         data=data,
+    )
+
+def _recommend(
+    db: Session,
+    ctx: AgentContext,
+) -> AgentResult:
+    """Recommend products using actual catalog data."""
+
+    e = ctx.entities
+
+    preferences = extract_recommendation(ctx.text)
+
+    specifications = extract_specifications(ctx.text)
+
+    if (
+        not e.category
+        and not e.brand
+        and not preferences.use_case
+        and not specifications.subcategory
+        and not e.products
+    ):
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.NEEDS_INFO,
+            "Which type of product are you looking for? "
+            "I can recommend laptops, smartphones, "
+            "tablets, headphones and other electronics. "
+            "You can also tell me your budget.",
+            needs_info=["category"],
+        )
+
+    result = recommendation_service.recommend_products(
+        db,
+        ctx.text,
+        category=e.category,
+        brand=e.brand,
+        min_price=e.min_price,
+        max_price=e.max_price,
+        product_ids=(
+            {product["id"] for product in e.products}
+            if e.products
+            else None
+        ),
+    )
+    if not result.items:
+        message = (
+            "I couldn't find any products matching "
+            "your requirements. "
+            "Try changing your budget, brand or specifications."
+        )
+
+        if (
+            e.min_price is not None
+            and e.max_price is not None
+            and e.min_price > e.max_price
+        ):
+            message = (
+                "Your minimum price is higher than "
+                "your maximum price. "
+                "Please provide a valid budget range."
+            )
+
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.SUCCESS,
+            message,
+            data={
+                "items": [],
+                "total": 0,
+                "mode": "recommendation",
+            },
+        )
+
+    preferences = result.preferences
+
+    headers = {
+        "best": "My recommended products for you",
+        "cheapest": "Lowest-priced matching products",
+        "expensive": "Highest-priced matching products",
+        "rating": "Highest-rated matching products",
+        "default": "Products matching your requirements",
+    }
+
+    header = headers.get(
+        preferences.mode,
+        "Recommended products",
+    )
+
+    if preferences.use_case:
+        header += f" for {preferences.use_case}"
+
+    lines = [
+        f"{header}:",
+        "",
+        f"Showing {len(result.items)} "
+        f"of {result.total} matching products.",
+    ]
+
+    if e.brand:
+        lines.append(f"Brand: {e.brand}")
+
+    if e.max_price is not None:
+        lines.append(
+            f"Maximum budget: {money(e.max_price)}"
+        )
+
+    if e.min_price is not None:
+        lines.append(
+            f"Minimum budget: {money(e.min_price)}"
+        )
+
+    items = []
+
+    for index, product in enumerate(
+        result.items,
+        start=1,
+    ):
+        reason = (
+            recommendation_service.recommendation_reason(
+                product,
+                preferences,
+            )
+        )
+
+        lines.extend([
+            "",
+            f"{index}. {product.name}",
+            f"Price: {money(product.price)}",
+            f"Availability: {product.stock_status}",
+            f"Why this product: {reason}",
+        ])
+
+        if product.rating is not None:
+            lines.append(
+                f"Rating: {product.rating:.1f}/5"
+            )
+
+        if product.specs:
+            specs = "; ".join(
+                f"{key}: {value}"
+                for key, value in
+                product.specs.items()
+            )
+
+            lines.append(
+                f"Specifications: {specs}"
+            )
+
+        items.append({
+            "id": product.id,
+            "name": product.name,
+            "price": product.price,
+            "category": product.category,
+            "brand": product.brand,
+            "stock_status": product.stock_status,
+            "rating": product.rating,
+            "reason": reason,
+        })
+
+    lines.extend([
+        "",
+        "Would you like to compare products, "
+        "check stock or view more details?",
+    ])
+
+    message = "\n".join(lines)
+
+    if e.context_note:
+        message = (
+            f"{e.context_note}\n\n{message}"
+        )
+
+    return build_result(
+        AGENT,
+        ctx,
+        AgentStatus.SUCCESS,
+        message,
+        data={
+            "items": items,
+            "total": result.total,
+            "mode": "recommendation",
+            "recommendation_type": preferences.mode,
+            "use_case": preferences.use_case,
+            "fallback": False,
+        },
     )
