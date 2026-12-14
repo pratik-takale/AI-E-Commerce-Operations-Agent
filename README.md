@@ -349,6 +349,108 @@ Advanced multi-turn preference collection and topic-change handling remain areas
 
 ---
 
+## Application Screenshots
+
+Explore the TechNest AI interface and its intelligent
+e-commerce capabilities through actual application screenshots.
+
+### 1. TechNest AI — Homepage
+
+A modern AI-powered shopping platform featuring intelligent
+product discovery, inventory checks, order tracking,
+and customer assistance.
+
+![TechNest AI Homepage](screenshots/homepage.png)
+
+---
+
+### 2. Intelligent Product Recommendations
+
+The Product Agent recommends products based on customer
+requirements, budget, technical specifications, ratings,
+and product availability.
+
+**Example Query:** Recommend the best laptop for programming
+under ₹50,000.
+
+![Product Agent](screenshots/product-agent.png)
+
+---
+
+### 3. Intelligent Brand Validation
+
+The assistant validates requested brands against the
+available product catalog and avoids recommending
+unavailable products.
+
+**Example Query:** I want to buy an Apple MacBook under ₹60,000.
+
+![Brand Validation](screenshots/brand-validation.webp)
+
+---
+
+### 4. Inventory Agent
+
+The Inventory Agent retrieves product pricing, stock status,
+and available quantities from the application database.
+
+**Example Query:** Is Nova Pro available in stock?
+
+![Inventory Agent](screenshots/inventory-agent.webp)
+
+---
+
+### 5. Payment Agent
+
+The Payment Agent provides access to recorded payment
+information, payment methods, and transaction status
+for authenticated customers.
+
+**Example Query:** What is the payment status of my latest order?
+
+![Payment Agent](screenshots/Screenshot 2026-12-15 011152.png)
+
+---
+
+### 6. E-Commerce Product Catalog
+
+A category-based shopping interface featuring smartphones,
+laptops, tablets, audio devices, wearables, and accessories.
+
+![Product Catalog](screenshots/product-catalog.webp)
+
+---
+---
+
+### 7. Admin Dashboard — Centralized Operations Management
+
+TechNest AI provides a centralized admin dashboard
+for managing e-commerce operations through a secure,
+role-based administration interface.
+
+**Key Capabilities:**
+
+- Dashboard analytics and business overview.
+- Product and inventory management.
+- Customer order management and status updates.
+- Customer support and ticket management.
+- RAG knowledge base and document management.
+- Secure role-based access control.
+
+![TechNest AI Admin Dashboard](screenshots/admin-dashboard.webp)
+
+---
+## Live Project
+
+| Resource          | Link                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| Live Application  | [Explore TechNest AI](https://technest-ai-taupe.vercel.app/)                         |
+| API Documentation | [FastAPI Swagger UI](https://technest-backend-8jnn.onrender.com/docs)                |
+| Source Code       | [GitHub Repository](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent) |
+
+> TechNest AI is a portfolio demonstration featuring
+> demo product data and test-mode payment integration.
+
 ## Example AI Conversations
 
 | Customer Query                 | Expected AI Behavior                                       |
