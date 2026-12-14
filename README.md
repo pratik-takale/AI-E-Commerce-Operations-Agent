@@ -384,7 +384,6 @@ available product catalog and avoids recommending
 unavailable products.
 
 **Example Query:** I want to buy an Apple MacBook under ₹60,000.
-
 ![Brand Validation](screenshots/brand-validation.webp)
 
 ---
@@ -408,7 +407,7 @@ for authenticated customers.
 
 **Example Query:** What is the payment status of my latest order?
 
-![Payment Agent](screenshots/Screenshot 2026-12-15 011152.png)
+![Payment Agent](screenshots/payment-agent.png)
 
 ---
 
@@ -420,6 +419,7 @@ laptops, tablets, audio devices, wearables, and accessories.
 ![Product Catalog](screenshots/product-catalog.webp)
 
 ---
+
 ---
 
 ### 7. Admin Dashboard — Centralized Operations Management
@@ -440,6 +440,7 @@ role-based administration interface.
 ![TechNest AI Admin Dashboard](screenshots/admin-dashboard.webp)
 
 ---
+
 ## Live Project
 
 | Resource          | Link                                                                                 |
