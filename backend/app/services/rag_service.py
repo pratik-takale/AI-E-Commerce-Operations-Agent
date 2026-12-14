@@ -10,17 +10,27 @@ from app.repositories import document_repository
 from app.services import embedding_service, llm_service
 from app.services.embedding_service import EmbeddingError
 
+
 logger = logging.getLogger(__name__)
 
 NOT_FOUND_MESSAGE = (
-    "I could not find this in our policy documents. "
-    "I can create a support ticket so our team can help you."
+    "I'd like to give you accurate information, "
+    "but I couldn't find an answer to your question "
+    "in our current policy documents.\n\n"
+    "Could you share a little more detail? "
+    "I can also help you contact our support team."
 )
-UNAVAILABLE_MESSAGE = "Our policy search is temporarily unavailable. Please try again in a moment."
+
+UNAVAILABLE_MESSAGE = (
+    "Sorry, I'm temporarily unable to access "
+    "our policy documents.\n\n"
+    "Please try again in a moment."
+)
+
+# RAG response configuration
 SNIPPET_CHARS = 200
 EXTRACTIVE_CHARS = 500
 EXTRACTIVE_PASSAGES = 2
-
 
 @dataclass
 class RetrievedChunk:
@@ -124,6 +134,11 @@ def answer(db: Session, question: str) -> RagAnswer:
         except llm_service.LlmError:
             text = None     # fall through to the extractive answer
         if text is not None:
+            text = re.sub(
+                r"【(\d{1,2})】",
+                r"[\1]",
+                text,
+            )
             if text.upper().startswith("NOT_FOUND"):
                 return _not_found()
             refs = _cited_refs(text, len(chunks)) or list(range(1, len(chunks) + 1))

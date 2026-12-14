@@ -11,16 +11,34 @@ from app.repositories import inventory_repository, order_repository, product_rep
 from app.schemas.order import OrderCreate, OrderItemIn
 from app.services import order_service, session_service
 from app.utils.intent_rules import Intent, extract_order_limit
+from app.services import customer_response_service
 
 AGENT = "order"
 
+
 STATUS_HINTS = {
-    "pending": "We have received your order and will confirm it soon.",
-    "confirmed": "Your order is confirmed.",
-    "processing": "Your order is being prepared.",
-    "shipped": "Your order is on its way.",
-    "delivered": "Your order has been delivered.",
-    "cancelled": "This order was cancelled.",
+    "pending": (
+        "We've received your order. "
+        "It is currently awaiting confirmation."
+    ),
+    "confirmed": (
+        "Great news! Your order has been confirmed."
+    ),
+    "processing": (
+        "Your order is being prepared for shipment."
+    ),
+    "shipped": (
+        "Good news! Your order is on its way."
+    ),
+    "delivered": (
+        "Your order has been successfully delivered. "
+        "We hope you're enjoying your purchase!"
+    ),
+    "cancelled": (
+        "Your order has been cancelled. "
+        "If you need further assistance, "
+        "I'm here to help."
+    ),
 }
 
 
@@ -119,8 +137,27 @@ def _contextual_order_reply(order, text: str) -> str | None:
 
 
 def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+    
     order_id = ctx.entities.order_id
     order_limit = extract_order_limit(ctx.text)
+
+    query = " ".join(
+        ctx.text.casefold().strip().rstrip("?.!").split()
+    )
+
+    latest_order_queries = {
+        "where is my order",
+        "track my order",
+        "my order status",
+        "what is my order status",
+        "where is my latest order",
+        "track my latest order",
+        "show my latest order",
+    }
+
+    if order_id is None and query in latest_order_queries:
+        order_limit = 1
+
 
     # Resolve the latest order from the authenticated user's account.
     if order_id is None and order_limit == 1:
@@ -203,7 +240,7 @@ def _track(db: Session, user: User, ctx: AgentContext) -> AgentResult:
             AGENT,
             ctx,
             AgentStatus.SUCCESS,
-            "You have no orders yet.",
+            customer_response_service.no_orders_reply(),
             data={"orders": []},
         )
 
@@ -272,21 +309,63 @@ def _check_item(db: Session, product_id: int, quantity: int):
 
 
 def _prepare_create(db: Session, user: User, ctx: AgentContext) -> AgentResult:
+    
     e = ctx.entities
 
     if not e.products:
         return build_result(
-            AGENT, ctx, AgentStatus.NEEDS_INFO,
-            "Which product would you like to order? For example: order 1 iPhone 16",
+            AGENT,
+            ctx,
+            AgentStatus.NEEDS_INFO,
+            (
+                "I'd be happy to help you "
+                "with your purchase!\n\n"
+                "Could you tell me which product "
+                "you would like to buy?\n\n"
+                "If you're unsure, share your budget "
+                "and requirements, and I'll help "
+                "you explore suitable options."
+            ),
             needs_info=["product"],
         )
-    if len(e.products) > 1:
-        names = ", ".join(p["name"] for p in e.products)
+
+    if (
+        len(e.products) > 1
+        or not e.products[0].get("exact", False)
+    ):
+
+        lines = [
+            "I found some possible matches "
+            "for your request.",
+            "",
+        ]
+
+        for index, product in enumerate(
+            e.products[:5],
+            start=1,
+        ):
+
+            lines.append(
+                f"{index}. {product['name']}\n"
+                f"Price: {money(product['price'])}"
+            )
+
+        lines.extend([
+            "",
+            "Which product would you like to purchase?",
+            "",
+            "Please share its full name so I can "
+            "check availability and prepare your order.",
+        ])
+
         return build_result(
-            AGENT, ctx, AgentStatus.NEEDS_INFO,
-            f"I found more than one match: {names}. Please name one, for example: order 1 {e.products[0]['name']}",
+            AGENT,
+            ctx,
+            AgentStatus.NEEDS_INFO,
+            "\n\n".join(lines),
             needs_info=["product"],
         )
+
 
     quantity = e.quantity if e.quantity is not None else 1
     if quantity < 1:
@@ -315,14 +394,25 @@ def _prepare_create(db: Session, user: User, ctx: AgentContext) -> AgentResult:
     if problem:
         return build_result(AGENT, ctx, AgentStatus.REJECTED, problem)
 
-    minutes = max(settings.PENDING_ACTION_TTL_SECONDS // 60, 1)
-    note = " (the product we were just talking about)" if e.product_from_context else ""
-    message = (
-        f"Order summary: {quantity} x {product.name}{note} = {money(total)}. "
-        f"Delivery address: {address}. "
-        f"Reply 'confirm' to place this order or 'no' to cancel. "
-        f"This confirmation expires in {minutes} minutes."
+    
+    minutes = max(
+        settings.PENDING_ACTION_TTL_SECONDS // 60,
+        1,
     )
+
+    message = (
+        "Great choice! Please review your "
+        "order details before confirming.\n\n"
+        f"Product: {product.name}\n"
+        f"Quantity: {quantity}\n"
+        f"Total amount: {money(total)}\n\n"
+        f"Delivery address: {address}\n\n"
+        "Reply 'confirm' to place your order "
+        "or 'no' to cancel.\n\n"
+        f"This confirmation is valid for "
+        f"{minutes} minutes."
+    )
+
     pending = {
         "type": "create_order",
         "items": [{"product_id": product.id, "quantity": quantity}],
@@ -376,10 +466,18 @@ def _confirm_create(db: Session, user: User, ctx: AgentContext) -> AgentResult:
         ),
         user.id,
     )
+    
     message = (
-        f"Your order #{order.id} has been placed. Total: {money(order.total_amount)}. "
-        f"Status: {order.status}. Ask 'track order #{order.id}' any time."
+        "Thank you for shopping with TechNest!\n\n"
+        "Your order has been successfully placed.\n\n"
+        f"Order ID: #{order.id}\n"
+        f"Total amount: {money(order.total_amount)}\n"
+        f"Order status: {order.status.capitalize()}\n\n"
+        "You can track your order anytime by asking:\n"
+        f"'Track order #{order.id}'.\n\n"
+        "Is there anything else I can help you with?"
     )
+
     data = {
         "order_id": order.id,
         "status": order.status,

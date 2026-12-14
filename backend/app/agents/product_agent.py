@@ -15,6 +15,7 @@ from app.utils.specification_rules import (
 )
 from app.services import recommendation_service
 from app.utils.recommendation_rules import extract_recommendation
+from app.services import customer_response_service
 AGENT = "product"
 MAX_ITEMS = 5
 

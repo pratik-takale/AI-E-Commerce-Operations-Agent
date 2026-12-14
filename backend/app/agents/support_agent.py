@@ -21,10 +21,62 @@ from app.services import rag_service
 from app.utils.support_rules import is_hypothetical_question
 from app.services.payment_guard import ensure_order_can_cancel
 UNKNOWN_MESSAGE = (
-    "I can help with complaints, returns, cancellations, ticket status and common questions. "
-    "Could you tell me a bit more about what you need?"
+    "I'm here to help you!\n\n"
+    "I can assist you with:\n\n"
+    "- Order cancellations\n"
+    "- Product returns\n"
+    "- Damaged or incorrect products\n"
+    "- Refund-related questions\n"
+    "- Support ticket tracking\n"
+    "- Store policies\n\n"
+    "Could you tell me a little more "
+    "about what you need?"
 )
 
+def _complaint_acknowledgement(message: str) -> str:
+
+    text = message.casefold()
+
+    if any(word in text for word in (
+        "damaged", "broken", "defective",
+        "cracked", "not working",
+    )):
+        return (
+            "I'm sorry to hear that your product "
+            "is damaged or not working properly."
+        )
+
+    if any(word in text for word in (
+        "wrong product", "wrong item",
+        "wrong size", "wrong color",
+    )):
+        return (
+            "I'm sorry you received the wrong item. "
+            "I understand how frustrating that can be."
+        )
+
+    if any(word in text for word in (
+        "not delivered", "not received",
+        "not arrived", "late", "delayed",
+    )):
+        return (
+            "I'm sorry you're experiencing "
+            "a delivery issue."
+        )
+
+    if any(word in text for word in (
+        "charged twice", "double charged",
+        "overcharged", "payment",
+    )):
+        return (
+            "I'm sorry you're experiencing "
+            "a payment-related issue."
+        )
+
+    return (
+        "I'm sorry you've had this experience. "
+        "I'm here to help."
+    )
 
 def _error_message(exc: HTTPException) -> str:
     detail = exc.detail
@@ -75,28 +127,96 @@ def handle_message(db: Session, user: User, message: str, order_id: int | None =
 
 
 def _handle_ticket(
-    db: Session, user: User, ticket_type: str, intent: Intent, message: str, order_id: int | None
+    db: Session,
+    user: User,
+    ticket_type: str,
+    intent: Intent,
+    message: str,
+    order_id: int | None,
 ) -> SupportReply:
 
     if ticket_type == "return" and order_id is None:
+
         return SupportReply(
             intent=intent.value,
             ticket_type="return",
-            message="Which order would you like to return? Please send the order number, "
-                    "for example: return order #12",
+            message=(
+                "I'd be happy to help with your return.\n\n"
+                "Please share your order ID so I can "
+                "check the available return options."
+            ),
             needs_info=["order_id"],
         )
 
-    ticket, created = support_service.create_ticket(db, user, ticket_type, message, order_id)
+    ticket, created = support_service.create_ticket(
+        db,
+        user,
+        ticket_type,
+        message,
+        order_id,
+    )
 
-    next_step = f"Your ticket number is #{ticket.id}. Our team will review it and update the status."
+    if ticket_type == "complaint":
 
-    if ticket.order_id is None and ticket_type == "complaint":
-        next_step += " Tip: include your order number next time so we can investigate faster."
+        introduction = _complaint_acknowledgement(
+            message
+        )
+
+    else:
+
+        introduction = (
+            "I can help you with your return request."
+        )
+
+    if created:
+
+        response = (
+            f"{introduction}\n\n"
+            "Your support request has been "
+            "successfully registered."
+        )
+
+    else:
+
+        response = (
+            f"{introduction}\n\n"
+            "There is already an existing support "
+            "request for this issue."
+        )
+
+    response += (
+        f"\n\nTicket ID: #{ticket.id}\n"
+        f"Type: {ticket.ticket_type.title()}\n"
+        f"Status: "
+        f"{ticket.status.replace('_', ' ').title()}\n"
+        f"Priority: {ticket.priority.title()}"
+    )
+
+    if ticket.order_id is not None:
+
+        response += (
+            f"\nOrder ID: #{ticket.order_id}"
+        )
+
+    next_step = (
+        "\n\nYou can check your request anytime "
+        f"by asking 'status of ticket #{ticket.id}'."
+    )
+
+    if (
+        ticket.order_id is None
+        and ticket_type == "complaint"
+    ):
+
+        next_step += (
+            "\n\nIf this issue relates to an order, "
+            "please include its order ID when "
+            "contacting our support team."
+        )
 
     return SupportReply(
         intent=intent.value,
-        message=support_service.CREATED_MESSAGE if created else support_service.DUPLICATE_MESSAGE,
+        message=response,
         next_step=next_step,
         ticket_id=ticket.id,
         ticket_type=ticket.ticket_type,
@@ -104,6 +224,7 @@ def _handle_ticket(
         status=ticket.status,
         order_id=ticket.order_id,
     )
+
 
 
 def _handle_cancel(
@@ -205,7 +326,12 @@ def _handle_status(
     if not recent.items:
         return SupportReply(
             intent=intent.value,
-            message="You have no support tickets yet.",
+            message=(
+    "You don't have any support tickets yet.\n\n"
+    "If you're experiencing an issue with "
+    "a product, order or payment, please "
+    "let me know. I'd be happy to help."
+),
         )
 
     lines = []
@@ -305,7 +431,10 @@ def _to_result(ctx: AgentContext, reply: SupportReply) -> AgentResult:
         status = AgentStatus.NEEDS_INFO
     else:
         status = AgentStatus.SUCCESS
-    message = f"{reply.message} {reply.next_step}" if reply.next_step else reply.message
+    message = reply.message
+
+    if reply.next_step:
+        message += "\n\n" + reply.next_step.strip()
     data = reply.model_dump(mode="json", exclude_none=True, exclude={"message", "next_step", "ok", "intent"})
     data["support_intent"] = reply.intent
     return build_result(AGENT, ctx, status, message, data=data, needs_info=list(reply.needs_info))
@@ -486,22 +615,57 @@ def _confirm_cancel(db: Session, user: User, ctx: AgentContext) -> AgentResult:
             raise
         return build_result(AGENT, ctx, AgentStatus.REJECTED, _error_message(exc))
     return _to_result(ctx, reply)
-def _answer_faq(db: Session, ctx: AgentContext) -> AgentResult:
-    """Answer from the uploaded documents first; fall back to the built-in FAQ."""
+
+def _answer_faq(
+    db: Session,
+    ctx: AgentContext,
+) -> AgentResult:
+
+    # Prefer uploaded policy documents.
     answer = rag_service.answer(db, ctx.text)
+
     if answer.found:
+
         return build_result(
-            AGENT, ctx, AgentStatus.SUCCESS, answer.message,
-            data={"sources": answer.sources, "mode": answer.mode},
+            AGENT,
+            ctx,
+            AgentStatus.SUCCESS,
+            answer.message,
+            data={
+                "sources": answer.sources,
+                "mode": answer.mode,
+            },
         )
 
+    # Built-in FAQ fallback.
     entry = match_faq(ctx.text)
+
     if entry:
-        return build_result(
-            AGENT, ctx, AgentStatus.SUCCESS, entry.answer,
-            data={"sources": [], "mode": "builtin_faq"},
+
+        message = (
+            entry.answer
+            + "\n\nSource: Built-in store FAQ."
         )
+
+        return build_result(
+            AGENT,
+            ctx,
+            AgentStatus.SUCCESS,
+            message,
+            data={
+                "sources": [],
+                "mode": "builtin_faq",
+            },
+        )
+
+    # Never invent missing policy information.
     return build_result(
-        AGENT, ctx, AgentStatus.SUCCESS, answer.message,
-        data={"sources": [], "mode": answer.mode},
+        AGENT,
+        ctx,
+        AgentStatus.SUCCESS,
+        answer.message,
+        data={
+            "sources": [],
+            "mode": answer.mode,
+        },
     )

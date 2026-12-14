@@ -1,5 +1,6 @@
 
-"""Read-only payment, refund and return tracking agent."""
+"""Customer-friendly read-only payment,
+refund and return tracking agent."""
 
 from sqlalchemy.orm import Session
 
@@ -10,6 +11,7 @@ from app.agents.base import (
     build_result,
     money,
 )
+
 from app.models import Order, User, SupportTicket
 from app.repositories import payment_repository
 from app.services import session_service
@@ -19,31 +21,85 @@ from app.utils.intent_rules import Intent
 AGENT = "payment"
 
 
-PAYMENT_HINTS = {
-    "pending": "Payment has not been confirmed yet.",
-    "authorized": "Payment is authorized but not yet captured.",
-    "paid": "Payment has been successfully recorded.",
-    "failed": "Payment was unsuccessful.",
-    "cancelled": "Payment was cancelled.",
-    "refund_pending": "Refund requires gateway confirmation.",
-    "refunded": "Refund has been recorded as completed.",
-}
-
-
 METHOD_NAMES = {
     "cod": "Cash on Delivery",
     "razorpay": "Razorpay Online Payment",
 }
 
 
+PAYMENT_HINTS = {
+    "pending": (
+        "Your payment has not been confirmed yet. "
+        "If you have already paid, please check "
+        "your payment account before paying again."
+    ),
+
+    "authorized": (
+        "Your payment has been authorized "
+        "but final confirmation is still pending."
+    ),
+
+    "paid": (
+        "Good news! Your payment has been "
+        "successfully recorded."
+    ),
+
+    "failed": (
+        "Sorry, your payment was unsuccessful. "
+        "Please check whether any amount was "
+        "deducted before attempting another payment."
+    ),
+
+    "cancelled": (
+        "Your payment has been cancelled."
+    ),
+
+    "refund_pending": (
+        "Your refund is awaiting confirmation. "
+        "It has not yet been marked as completed."
+    ),
+
+    "refunded": (
+        "Your refund has been recorded "
+        "as completed."
+    ),
+}
+
+
 RETURN_HINTS = {
-    "open": "Your return request is awaiting review.",
-    "in_progress": "Your return request is being processed.",
-    "pending_approval": "Your return is awaiting approval.",
-    "approved": "Your return request has been approved.",
-    "rejected": "Your return request was rejected.",
-    "resolved": "Your return process has been completed.",
-    "closed": "Your return ticket is closed.",
+    "open": (
+        "We've received your return request. "
+        "Our support team will review it."
+    ),
+
+    "in_progress": (
+        "Your return request is currently "
+        "being processed by our team."
+    ),
+
+    "pending_approval": (
+        "Your return request is awaiting approval."
+    ),
+
+    "approved": (
+        "Good news! Your return request "
+        "has been approved."
+    ),
+
+    "rejected": (
+        "Sorry, your return request was not approved. "
+        "Please check the support team's response "
+        "for more information."
+    ),
+
+    "resolved": (
+        "Your return request has been marked "
+        "as resolved."
+    ),
+
+    "closed": (
+        "Your return support ticket is now closed."
+    ),
 }
 
 
@@ -61,14 +117,20 @@ def run(
     }
 
     if ctx.intent not in supported:
+
         return build_result(
             AGENT,
             ctx,
             AgentStatus.REJECTED,
-            "The Payment Agent cannot handle this request.",
+            (
+                "I can help you check payment, "
+                "refund and return information."
+            ),
         )
 
+    # Strict customer identity validation.
     if ctx.user_id != user.id:
+
         return build_result(
             AGENT,
             ctx,
@@ -78,32 +140,40 @@ def run(
 
     order_id = ctx.entities.order_id
 
-# Use the latest customer order when no order ID
-# or contextual order ID is available.
+    # Use latest order only when no order ID
+    # or contextual order ID is available.
     if order_id is None:
 
         latest_order = (
-        db.query(Order)
-        .filter(Order.user_id == user.id)
-        .order_by(
-            Order.created_at.desc(),
-            Order.id.desc(),
-        )
-        .first()
-    )
-
-    if latest_order is None:
-        return build_result(
-            AGENT,
-            ctx,
-            AgentStatus.SUCCESS,
-            "You have no orders yet.",
-            data={"orders": []},
+            db.query(Order)
+            .filter(Order.user_id == user.id)
+            .order_by(
+                Order.created_at.desc(),
+                Order.id.desc(),
+            )
+            .first()
         )
 
-    order_id = latest_order.id
+        if latest_order is None:
 
-    # Strict ownership validation.
+            return build_result(
+                AGENT,
+                ctx,
+                AgentStatus.SUCCESS,
+                (
+                    "You haven't placed any orders yet.\n\n"
+                    "Once you place an order, I can "
+                    "help you track its payment, "
+                    "refund and return status.\n\n"
+                    "Would you like help finding "
+                    "a product?"
+                ),
+                data={"orders": []},
+            )
+
+        order_id = latest_order.id
+
+    # Always verify order ownership.
     order = (
         db.query(Order)
         .filter(
@@ -114,11 +184,17 @@ def run(
     )
 
     if order is None:
+
         return build_result(
             AGENT,
             ctx,
             AgentStatus.REJECTED,
-            "Order not found in your account.",
+            (
+                "Sorry, I couldn't find that order "
+                "in your account.\n\n"
+                "Please check your order ID "
+                "on the My Orders page."
+            ),
         )
 
     session_service.set_context(
@@ -128,9 +204,14 @@ def run(
     )
 
     if ctx.intent == Intent.RETURN_STATUS:
-        return _return_status(db, user, ctx, order)
 
-    return _payment_status(db, ctx, order)
+        return _return_status(
+            db, user, ctx, order
+        )
+
+    return _payment_status(
+        db, ctx, order
+    )
 
 
 def _ask_order(
@@ -148,35 +229,32 @@ def _ask_order(
     )
 
     if not orders:
+
         return build_result(
             AGENT,
             ctx,
             AgentStatus.SUCCESS,
-            "You have no orders yet.",
+            "You haven't placed any orders yet.",
         )
 
     lines = [
-        f"- Order #{o.id}: {money(o.total_amount)} "
-        f"({o.status})"
-        for o in orders
+        f"- Order #{order.id}: "
+        f"{money(order.total_amount)} "
+        f"({order.status.title()})"
+        for order in orders
     ]
-
-    examples = {
-        Intent.PAYMENT_STATUS: "payment status",
-        Intent.PAYMENT_METHOD: "payment method",
-        Intent.REFUND_STATUS: "refund status",
-        Intent.RETURN_STATUS: "return status",
-    }
-
-    example = examples[ctx.intent]
 
     return build_result(
         AGENT,
         ctx,
         AgentStatus.NEEDS_INFO,
-        "Here are your recent orders:\n\n"
-        + "\n".join(lines)
-        + f"\n\nPlease ask: '{example} for order #{orders[0].id}'.",
+        (
+            "I'd be happy to help!\n\n"
+            "Here are your recent orders:\n\n"
+            + "\n".join(lines)
+            + "\n\nWhich order would you "
+            "like me to check?"
+        ),
         needs_info=["order_id"],
     )
 
@@ -192,12 +270,19 @@ def _payment_status(
     )
 
     if not payments:
+
         return build_result(
             AGENT,
             ctx,
             AgentStatus.SUCCESS,
-            f"No payment record is available for Order #{order.id}. "
-            "Please contact customer support if you have already paid.",
+            (
+                f"I checked Order #{order.id}, "
+                "but no payment record is "
+                "currently available.\n\n"
+                "If you have already paid, "
+                "please contact our support team "
+                "before making another payment."
+            ),
             data={"order_id": order.id},
         )
 
@@ -212,53 +297,126 @@ def _payment_status(
         )
 
         status = payment.payment_status
-        label = status.replace("_", " ").title()
 
-        record = {
+        label = status.replace(
+            "_", " "
+        ).title()
+
+        amount = money(payment.amount)
+
+        records.append({
             "payment_id": payment.id,
             "payment_method": payment.payment_method,
             "payment_status": status,
             "amount": float(payment.amount),
             "currency": payment.currency,
-        }
+        })
 
-        records.append(record)
-
+        # Payment method query.
         if ctx.intent == Intent.PAYMENT_METHOD:
-            lines.append(f"Payment method: {method}")
 
+            response = (
+                f"Payment method: {method}\n"
+                f"Amount: {amount}\n"
+                f"Payment status: {label}"
+            )
+
+            if (
+                payment.payment_method == "cod"
+                and status == "pending"
+            ):
+
+                response += (
+                    "\n\nCash on Delivery is selected, "
+                    "and payment has not yet been "
+                    "recorded as collected."
+                )
+
+            lines.append(response)
+
+        # Refund status query.
         elif ctx.intent == Intent.REFUND_STATUS:
 
             if status == "refunded":
-                lines.append(
-                    f"Refund completed: {money(payment.amount)}.\n"
-                    "Your refund is recorded as completed. "
-                    "Check your original payment account "
-                    "or contact support for receipt confirmation."
+
+                response = (
+                    "Good news! Your refund has "
+                    "been recorded as completed.\n\n"
+                    f"Refund amount: {amount}\n"
+                    f"Payment method: {method}\n"
+                    "Refund status: Completed\n\n"
+                    "Please check your payment "
+                    "account or contact support "
+                    "for receipt confirmation."
                 )
 
             elif status == "refund_pending":
-                lines.append(
-                    "Your refund is pending confirmation."
+
+                response = (
+                    "Your refund is currently "
+                    "awaiting confirmation.\n\n"
+                    f"Payment amount: {amount}\n"
+                    "Refund status: Pending\n\n"
+                    "The refund has not yet been "
+                    "confirmed as completed."
                 )
 
             else:
-                lines.append(
-                    f"No completed refund is recorded. "
-                    f"Payment status: {label}."
+
+                response = (
+                    "I checked your payment record. "
+                    "There is no completed refund "
+                    "recorded at the moment.\n\n"
+                    f"Payment method: {method}\n"
+                    f"Payment status: {label}\n\n"
+                    "If you have requested a refund, "
+                    "I can help you check your "
+                    "return or support ticket status."
                 )
 
+            lines.append(response)
+
+        # General payment status query.
         else:
-            lines.append(
-                f"Method: {method}\n"
-                f"Amount: {money(payment.amount)}\n"
-                f"Payment status: {label}\n"
-                f"{PAYMENT_HINTS.get(status, 'Contact support for details.')}"
+
+            hint = PAYMENT_HINTS.get(
+                status,
+                "Please contact support for details.",
             )
 
+            # COD pending is not a failed payment.
+            if (
+                payment.payment_method == "cod"
+                and status == "pending"
+            ):
+
+                hint = (
+                    "You've selected Cash on Delivery. "
+                    "Payment has not yet been recorded "
+                    "as collected."
+                )
+
+            response = (
+                f"Payment method: {method}\n"
+                f"Amount: {amount}\n"
+                f"Payment status: {label}\n\n"
+                f"{hint}"
+            )
+
+            lines.append(response)
+
+    heading = {
+        Intent.PAYMENT_STATUS: "Payment details",
+        Intent.PAYMENT_METHOD: "Payment method",
+        Intent.REFUND_STATUS: "Refund update",
+    }.get(ctx.intent, "Payment details")
+
     message = (
-        f"Order #{order.id}\n\n"
-        + "\n\n".join(lines)
+        f"Here is your {heading.lower()} "
+        f"for Order #{order.id}.\n\n"
+        + "\n\n---\n\n".join(lines)
+        + "\n\nIs there anything else "
+        "I can help you with?"
     )
 
     return build_result(
@@ -293,21 +451,58 @@ def _return_status(
     )
 
     if ticket is None:
+
+        message = (
+            f"I couldn't find an existing return "
+            f"request for Order #{order.id}.\n\n"
+            f"Current order status: "
+            f"{order.status.title()}."
+        )
+
+        if order.status == "delivered":
+
+            message += (
+                "\n\nIf you'd like to request a return, "
+                f"you can ask: Return order #{order.id}."
+            )
+
+        else:
+
+            message += (
+                "\n\nReturn requests are available "
+                "for delivered orders, subject "
+                "to applicable eligibility rules."
+            )
+
         return build_result(
             AGENT,
             ctx,
             AgentStatus.SUCCESS,
-            f"No return request found for Order #{order.id}.",
+            message,
             data={"order_id": order.id},
         )
 
     status = ticket.status
 
     message = (
-        f"Return status for Order #{order.id}\n\n"
+        f"Here is your return update "
+        f"for Order #{order.id}.\n\n"
         f"Ticket ID: #{ticket.id}\n"
-        f"Status: {status.replace('_', ' ').title()}\n"
-        f"{RETURN_HINTS.get(status, 'Contact support for details.')}"
+        f"Return status: "
+        f"{status.replace('_', ' ').title()}\n\n"
+        f"{RETURN_HINTS.get(status, 'Please contact support for details.')}"
+    )
+
+    if ticket.admin_reply:
+
+        message += (
+            "\n\nLatest update from our support team:\n"
+            f"{ticket.admin_reply}"
+        )
+
+    message += (
+        "\n\nYou can also ask me to check "
+        "your refund status."
     )
 
     return build_result(

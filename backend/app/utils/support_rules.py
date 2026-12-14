@@ -210,7 +210,24 @@ def classify_intent(text: str) -> Intent:
         if not has_high_priority_words(t):
             if match_faq(t):
                 return Intent.FAQ
+        # Informational questions must not trigger
+    # cancellation, return or complaint actions.
 
+    first_word = t.split()[0] if t.split() else ""
+
+    if support_topic:
+
+        if first_word in STRONG_QUESTION_WORDS:
+            return Intent.FAQ
+
+        if (
+            first_word in SOFT_QUESTION_WORDS
+            and not has_order_ref
+        ):
+            return Intent.FAQ
+
+        if POLICY_QUESTION_RE.search(t):
+            return Intent.FAQ
     # 5) Actual customer requests.
     if CANCEL_RE.search(t):
         return Intent.CANCEL_ORDER

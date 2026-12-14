@@ -32,6 +32,10 @@ from app.utils.security_rules import (
     SECURITY_REPLY,
 )
 
+from app.utils.customer_intent import (
+    detect_customer_intent,
+)
+
 from app.services import intent_llm_service
 from app.utils.intent_rules import CATEGORY_PATTERNS
 from app.utils.semantic_query import descriptive_terms, find_brand
@@ -42,6 +46,12 @@ from app.utils.search_scope import (
     is_catalog_ranking,
     is_previous_list_selection,
 )
+from app.utils.brand_guard import (
+    unavailable_brand,
+    find_requested_brand,
+)
+
+from app.services import customer_response_service
 
 logger = logging.getLogger(__name__)
 
@@ -372,9 +382,9 @@ def handle_message(
     # Step 2: understand the message (intents and entities)
         normalized_query = normalize_shopping_query(text)
 
-    parsed = parse_message(
-        normalized_query,
-        settings.MAX_PLAN_STEPS,
+        parsed = parse_message(
+            normalized_query,
+            settings.MAX_PLAN_STEPS,
     )
     entities = Entities(
         order_id=parsed.order_id,
@@ -384,9 +394,144 @@ def handle_message(
         min_price=parsed.min_price,
         max_price=parsed.max_price,
     )
+    
     brands = _known_brands(db)
-    entities.brand = find_brand(parsed.text, brands)
+
+    entities.brand = find_brand(
+        parsed.text,
+        brands,
+    )
+
     plan = parsed.plan
+
+    shopping_intents = {
+        Intent.PRODUCT_SEARCH,
+        Intent.PRODUCT_COMPARE,
+        Intent.STOCK_CHECK,
+        Intent.ORDER_CREATE,
+    }
+
+    shopping_request = (
+        bool(plan)
+        and all(
+            step.intent in shopping_intents
+            for step in plan
+        )
+    )
+
+    requested_brand = find_requested_brand(
+        parsed.text,
+        brands,
+    )
+
+    if shopping_request or (
+        not plan and requested_brand
+    ):
+        missing_brand = unavailable_brand(
+            parsed.text,
+            brands,
+        )
+
+        if missing_brand:
+
+            if pending is not None:
+                pending_action_service.clear(
+                    session_id
+                )
+
+            session_service.set_context(
+                session_id,
+                last_product_id="",
+                last_product_ids="",
+                last_product_brand="",
+                last_recommended_price="",
+            )
+
+            return _simple(
+                Intent.PRODUCT_SEARCH,
+                customer_response_service
+                .unavailable_brand_reply(
+                    missing_brand,
+                    entities.category,
+                ),
+            )
+
+    # Customer-friendly shopping guidance.
+    advice_allowed = (
+        not plan
+        or all(
+            step.intent in {
+                Intent.PRODUCT_SEARCH,
+                Intent.PRODUCT_COMPARE,
+                Intent.ORDER_CREATE,
+            }
+            for step in plan
+        )
+    )
+
+    if pending is None and advice_allowed:
+
+        customer_intent = detect_customer_intent(
+            parsed.text,
+            category=entities.category,
+            brand=entities.brand,
+            min_price=entities.min_price,
+            max_price=entities.max_price,
+        )
+
+        if customer_intent == "brand_guidance":
+
+            return _simple(
+                Intent.PRODUCT_SEARCH,
+                customer_response_service
+                .brand_guidance_reply(
+                    entities.brand
+                ),
+            )
+
+        if customer_intent == "laptop_guidance":
+
+            return _simple(
+                Intent.PRODUCT_SEARCH,
+                customer_response_service
+                .laptop_guidance_reply(),
+            )
+
+        if customer_intent == "purchase_advice":
+
+            ids = _context_ids(session_id)
+
+            active_products = (
+                product_repository.get_active_by_ids(
+                    db,
+                    ids,
+                )
+                if ids
+                else []
+            )
+
+            by_id = {
+                product.id: product
+                for product in active_products
+            }
+
+            products = [
+                {
+                    "name": by_id[product_id].name,
+                    "price": float(
+                        by_id[product_id].price
+                    ),
+                }
+                for product_id in ids
+                if product_id in by_id
+            ]
+
+            return _simple(
+                Intent.PRODUCT_SEARCH,
+                customer_response_service
+                .purchase_advice_reply(products),
+            )
+
     # Context-aware order ID selection.
     if pending is None:
         awaiting_order_id = session_service.get_context_value(
