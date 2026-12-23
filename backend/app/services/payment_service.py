@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Payment, User
+from app.models import Payment, User,Order,MyOrderPaymentOut
 
 from app.repositories import (
     payment_repository,
@@ -581,3 +581,43 @@ def verify_online_payment(
     except Exception:
         db.rollback()
         raise
+def list_order_payments_for_admin(db: Session, order_id: int) -> list[PaymentOut]:
+    if db.get(Order, order_id) is None:
+        _fail(404, "ORDER_NOT_FOUND", "Order not found.")
+
+    payments = (
+        db.query(Payment)
+        .filter(Payment.order_id == order_id)
+        .order_by(Payment.id.desc())
+        .all()
+    )
+    return [PaymentOut.model_validate(p) for p in payments]
+
+
+def list_my_order_payments(
+    db: Session, order_id: int, user: User
+) -> list[MyOrderPaymentOut]:
+    order = db.get(Order, order_id)
+    # Same 404 for "missing" and "not yours" so existence is not revealed
+    if order is None or order.user_id != user.id:
+        _fail(404, "ORDER_NOT_FOUND", "Order not found.")
+
+    payments = (
+        db.query(Payment)
+        .filter(Payment.order_id == order.id)
+        .order_by(Payment.id.desc())
+        .all()
+    )
+    return [
+        MyOrderPaymentOut(
+            payment_id=p.id,
+            order_id=p.order_id,
+            payment_method=p.payment_method,
+            payment_status=p.payment_status,
+            amount=float(p.amount),
+            currency=p.currency,
+            paid_at=p.paid_at,
+            refunded_at=p.refunded_at,
+        )
+        for p in payments
+    ]

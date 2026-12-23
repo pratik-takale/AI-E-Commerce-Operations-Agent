@@ -1,37 +1,29 @@
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import (
-    get_current_user,
-    rate_limit_user,
-)
+from app.api.deps import get_current_user, rate_limit_user, require_admin
 from app.database import get_db
 from app.models import User
-
 from app.schemas.payment import (
-    CheckoutRequest,
     CheckoutOut,
+    CheckoutRequest,
+    MyOrderPaymentOut,
     PaymentOut,
-    PaymentVerifyRequest,
     PaymentVerifyOut,
+    PaymentVerifyRequest,
 )
-
-from app.services import payment_service
-
-from pydantic import BaseModel, Field
-from app.api.deps import require_admin
-from app.services import payment_reconciliation_service
-from app.services import gateway_checkout_service
+from app.schemas.refund import RefundOut, RefundRequest
+from app.services import (
+    gateway_checkout_service,
+    payment_reconciliation_service,
+    payment_recovery_service,
+    payment_service,
+    payment_webhook_service,
+    refund_service,
+)
 from app.utils.payment_status import PaymentMethod, PaymentStatus
-from fastapi import Request
-from app.services import payment_webhook_service
-from app.services import payment_recovery_service
-from app.api.deps import require_admin
-from app.schemas.refund import RefundRequest, RefundOut
-from app.services import refund_service
-from fastapi import HTTPException
-from app.models import Order, Payment
 router = APIRouter()
 
 
@@ -78,6 +70,7 @@ def checkout(
         user=user,
     )
 
+
 # ==================================================
 # Payment Verification API
 # ==================================================
@@ -102,7 +95,7 @@ def verify_payment(
 
 
 # ==================================================
-# Payment Details API
+# Payment Recovery API
 # ==================================================
 
 @router.post(
@@ -116,6 +109,11 @@ def recover_expired_payments(
     return payment_recovery_service.recover_expired_payments(
         db
     )
+
+
+# ==================================================
+# Payment Details API
+# ==================================================
 
 @router.get(
     "/{payment_id}",
@@ -133,12 +131,18 @@ def get_payment(
         user,
     )
 
+
+# ==================================================
+# Payment Reconciliation API
+# ==================================================
+
 class ReconciliationRequest(BaseModel):
     razorpay_order_id: str = Field(
         min_length=7,
         max_length=100,
         pattern=r"^order_[A-Za-z0-9]+$",
     )
+
 
 @router.post(
     "/{payment_id}/reconcile",
@@ -157,6 +161,11 @@ def reconcile_payment(
         razorpay_order_id=body.razorpay_order_id,
     )
 
+
+# ==================================================
+# Razorpay Webhook API
+# ==================================================
+
 @router.post(
     "/webhook",
     summary="Receive Razorpay webhook",
@@ -165,8 +174,6 @@ async def razorpay_webhook(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    from starlette.concurrency import run_in_threadpool
-
     raw_body = await request.body()
 
     signature = request.headers.get(
@@ -180,6 +187,11 @@ async def razorpay_webhook(
         raw_body,
         signature,
     )
+
+
+# ==================================================
+# Refund API
+# ==================================================
 
 @router.post(
     "/{payment_id}/refund",
@@ -216,6 +228,11 @@ def refresh_refund(
         payment_id,
     )
 
+
+# ==================================================
+# Cash on Delivery Payment API
+# ==================================================
+
 @router.post(
     "/{payment_id}/cod/confirm",
     response_model=RefundOut,
@@ -251,6 +268,11 @@ def confirm_cod_refund(
         product_received=body.product_received,
     )
 
+
+# ==================================================
+# Admin Order Payments API
+# ==================================================
+
 @router.get(
     "/admin/order/{order_id}",
     response_model=list[PaymentOut],
@@ -261,27 +283,19 @@ def get_order_payments(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    order = db.get(Order, order_id)
-
-    if order is None:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "ORDER_NOT_FOUND",
-                "message": "Order not found.",
-            },
-        )
-
-    payments = (
-        db.query(Payment)
-        .filter(Payment.order_id == order_id)
-        .order_by(Payment.id.desc())
-        .all()
+    return payment_service.list_order_payments_for_admin(
+        db,
+        order_id,
     )
 
-    return payments
+
+# ==================================================
+# Customer Order Payments API
+# ==================================================
+
 @router.get(
     "/my/order/{order_id}",
+    response_model=list[MyOrderPaymentOut],
     summary="Get payment status for my order",
 )
 def get_my_order_payments(
@@ -289,41 +303,8 @@ def get_my_order_payments(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    order = (
-        db.query(Order)
-        .filter(
-            Order.id == order_id,
-            Order.user_id == user.id,
-        )
-        .first()
+    return payment_service.list_my_order_payments(
+        db,
+        order_id,
+        user,
     )
-
-    if order is None:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "ORDER_NOT_FOUND",
-                "message": "Order not found.",
-            },
-        )
-
-    payments = (
-        db.query(Payment)
-        .filter(Payment.order_id == order.id)
-        .order_by(Payment.id.desc())
-        .all()
-    )
-
-    return [
-        {
-            "payment_id": payment.id,
-            "order_id": payment.order_id,
-            "payment_method": payment.payment_method,
-            "payment_status": payment.payment_status,
-            "amount": float(payment.amount),
-            "currency": payment.currency,
-            "paid_at": payment.paid_at,
-            "refunded_at": payment.refunded_at,
-        }
-        for payment in payments
-    ]

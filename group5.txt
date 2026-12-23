@@ -1,0 +1,554 @@
+
+=================== FILE: backend/app/services/rag_service.py ===================
+"""Retrieval-Augmented Generation: search the documents, then answer with source references."""
+import logging
+import re
+from dataclasses import dataclass
+
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.repositories import document_repository
+from app.services import embedding_service, llm_service
+from app.services.embedding_service import EmbeddingError
+
+
+logger = logging.getLogger(__name__)
+
+NOT_FOUND_MESSAGE = (
+    "I'd like to give you accurate information, "
+    "but I couldn't find an answer to your question "
+    "in our current policy documents.\n\n"
+    "Could you share a little more detail? "
+    "I can also help you contact our support team."
+)
+
+UNAVAILABLE_MESSAGE = (
+    "Sorry, I'm temporarily unable to access "
+    "our policy documents.\n\n"
+    "Please try again in a moment."
+)
+
+# RAG response configuration
+SNIPPET_CHARS = 200
+EXTRACTIVE_CHARS = 500
+EXTRACTIVE_PASSAGES = 2
+
+@dataclass
+class RetrievedChunk:
+    doc_id: str
+    title: str
+    filename: str | None
+    source: str
+    page_number: int | None
+    chunk_index: int
+    similarity: float
+    text: str
+
+
+@dataclass
+class RagAnswer:
+    found: bool
+    message: str          # answer text plus a Sources section
+    mode: str
+    sources: list[dict]
+
+
+def search(
+    db: Session, query: str, top_k: int | None = None,
+    source: str | None = None, min_similarity: float | None = None,
+) -> list[RetrievedChunk]:
+    """Semantic search. Raises EmbeddingError when the query cannot be embedded."""
+    query = " ".join(query.split())[:500]
+    if not query:
+        return []
+    threshold = settings.RAG_MIN_SIMILARITY if min_similarity is None else min_similarity
+
+    vector = embedding_service.embed_texts([query])[0]
+    rows = document_repository.search_similar(
+        db, vector, embedding_service.current_model_id(), top_k or settings.RAG_TOP_K, source
+    )
+
+    chunks: list[RetrievedChunk] = []
+    for doc, distance in rows:
+        similarity = round(1.0 - float(distance), 4)    # cosine similarity
+        if similarity < threshold:
+            continue
+        chunks.append(RetrievedChunk(
+            doc_id=doc.doc_id, title=doc.title, filename=doc.filename, source=doc.source,
+            page_number=doc.page_number, chunk_index=doc.chunk_index,
+            similarity=similarity, text=doc.content,
+        ))
+    return chunks
+
+
+def _shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    return text[: cut if cut > 0 else limit].rstrip(" ,;:") + "..."
+
+
+def _source_dict(ref: int, chunk: RetrievedChunk) -> dict:
+    return {
+        "ref": ref, "doc_id": chunk.doc_id, "title": chunk.title, "filename": chunk.filename,
+        "source": chunk.source, "page": chunk.page_number, "chunk_index": chunk.chunk_index,
+        "similarity": chunk.similarity, "snippet": _shorten(chunk.text, SNIPPET_CHARS),
+    }
+
+
+def _cited_refs(text: str, count: int) -> list[int]:
+    return sorted({int(n) for n in re.findall(r"\[(\d{1,2})\]", text) if 1 <= int(n) <= count})
+
+
+def _build(answer: str, chunks: list[RetrievedChunk], refs: list[int], mode: str) -> RagAnswer:
+    sources = [_source_dict(ref, chunks[ref - 1]) for ref in refs]
+    lines = []
+    for s in sources:
+        where = s["filename"] or s["title"]
+        if s["page"] is not None:
+            where += f", page {s['page']}"
+        lines.append(f"[{s['ref']}] {s['title']} ({where})")
+    message = answer + "\n\nSources:\n" + "\n".join(lines)
+    return RagAnswer(found=True, message=message, mode=mode, sources=sources)
+
+
+def _not_found(mode: str = "not_found", message: str = NOT_FOUND_MESSAGE) -> RagAnswer:
+    return RagAnswer(found=False, message=message, mode=mode, sources=[])
+
+
+def answer(db: Session, question: str) -> RagAnswer:
+    if not settings.RAG_ENABLED:
+        return _not_found("disabled")
+
+    try:
+        chunks = search(db, question)
+    except EmbeddingError:
+        logger.exception("Embedding failed while answering")
+        return _not_found("unavailable", UNAVAILABLE_MESSAGE)
+    if not chunks:
+        return _not_found()
+
+    # Preferred: let the LLM write the answer from the retrieved passages
+    if llm_service.is_enabled():
+        try:
+            text = llm_service.generate_answer(question, [(c.title, c.text) for c in chunks])
+        except llm_service.LlmError:
+            text = None     # fall through to the extractive answer
+        if text is not None:
+            text = re.sub(
+                r"【(\d{1,2})】",
+                r"[\1]",
+                text,
+            )
+            if text.upper().startswith("NOT_FOUND"):
+                return _not_found()
+            refs = _cited_refs(text, len(chunks)) or list(range(1, len(chunks) + 1))
+            return _build(text, chunks, refs, "llm")
+
+    # Fallback: show the best matching passages as they are written
+    top = chunks[:EXTRACTIVE_PASSAGES]
+    body = " ".join(f"{_shorten(c.text, EXTRACTIVE_CHARS)} [{i}]" for i, c in enumerate(top, start=1))
+    return _build("Here is what our documents say: " + body, chunks, list(range(1, len(top) + 1)), "extractive")
+
+=================== FILE: backend/app/services/embedding_service.py ===================
+"""Turn text into vectors. Default: a local model (no API key, data stays on this machine)."""
+import logging
+import threading
+
+from app.config import settings
+from app.models.models import EMBEDDING_DIM
+
+logger = logging.getLogger(__name__)
+
+BATCH_SIZE = 32
+_model = None
+_model_lock = threading.Lock()
+
+
+class EmbeddingError(Exception):
+    pass
+
+
+def current_model_id() -> str:
+    """Stored on every row. Search only compares vectors made by the same model."""
+    if settings.EMBEDDING_PROVIDER == "openai":
+        return f"openai:{settings.OPENAI_EMBEDDING_MODEL}:{EMBEDDING_DIM}"
+    return f"local:{settings.EMBEDDING_MODEL}"
+
+
+def _get_local_model():
+    global _model
+    with _model_lock:
+        if _model is None:
+            from fastembed import TextEmbedding   # imported lazily: the import is slow
+
+            _model = TextEmbedding(
+                model_name=settings.EMBEDDING_MODEL, cache_dir=settings.EMBEDDING_CACHE_DIR
+            )
+        return _model
+
+
+def _embed_local(batch: list[str]) -> list[list[float]]:
+    return [vector.tolist() for vector in _get_local_model().embed(batch)]
+
+
+def _embed_openai(batch: list[str]) -> list[list[float]]:
+    if not settings.OPENAI_API_KEY:
+        raise EmbeddingError("OPENAI_API_KEY is not set")
+    from openai import OpenAI
+
+    client = OpenAI(api_key=settings.OPENAI_API_KEY, timeout=20, max_retries=1)
+    response = client.embeddings.create(
+        model=settings.OPENAI_EMBEDDING_MODEL, input=batch, dimensions=EMBEDDING_DIM
+    )
+    return [item.embedding for item in response.data]
+
+
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Embed texts in batches. Raises EmbeddingError on any failure."""
+    if not texts:
+        return []
+    vectors: list[list[float]] = []
+    try:
+        for start in range(0, len(texts), BATCH_SIZE):
+            batch = texts[start:start + BATCH_SIZE]
+            if settings.EMBEDDING_PROVIDER == "openai":
+                vectors.extend(_embed_openai(batch))
+            else:
+                vectors.extend(_embed_local(batch))
+    except EmbeddingError:
+        raise
+    except Exception as exc:
+        raise EmbeddingError(type(exc).__name__) from exc
+
+    for vector in vectors:
+        if len(vector) != EMBEDDING_DIM:
+            raise EmbeddingError(f"expected {EMBEDDING_DIM} dimensions, got {len(vector)}")
+    return vectors
+
+
+def warm_up() -> None:
+    """Load the model at startup so the first question is not slow."""
+    try:
+        embed_texts(["warm up"])
+        logger.info("Embedding model ready: %s", current_model_id())
+    except Exception:
+        logger.exception("Embedding model could not be loaded")
+
+=================== FILE: backend/app/services/document_service.py ===================
+import hashlib
+import logging
+import os
+import uuid
+
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import Document
+from app.repositories import document_repository
+from app.schemas.rag import DocumentListOut, DocumentOut, UploadResult
+from app.services import document_parser, embedding_service
+from app.services.embedding_service import EmbeddingError
+from app.utils.errors import fail
+from app.utils.text_chunking import chunk_text
+
+logger = logging.getLogger(__name__)
+
+
+def _default_title(filename: str) -> str:
+    stem = os.path.splitext(filename)[0]
+    return stem.replace("_", " ").replace("-", " ").strip().title() or "Untitled"
+
+
+def ingest(
+    db: Session, filename: str, data: bytes, title: str | None, source: str, user_id: int
+) -> UploadResult:
+    """Upload pipeline: validate -> extract -> clean -> chunk -> embed -> store."""
+    safe_name = os.path.basename(filename)[:255] or "upload"
+
+    # 1) Duplicate check (same file bytes)
+    file_hash = hashlib.sha256(data).hexdigest()
+    existing = document_repository.find_by_hash(db, file_hash)
+    if existing:
+        fail(409, "DUPLICATE_DOCUMENT", f"This file was already uploaded as '{existing.title}'",
+             doc_id=existing.doc_id)
+
+    # 2) Extract and clean text, then chunk each page separately (keeps page numbers exact)
+    pages = document_parser.extract_pages(safe_name, data)
+    pieces: list[tuple[int | None, str]] = []
+    for page_number, text in pages:
+        for chunk in chunk_text(text, settings.RAG_CHUNK_CHARS, settings.RAG_CHUNK_OVERLAP):
+            pieces.append((page_number, chunk))
+    if len(pieces) > settings.MAX_CHUNKS_PER_DOCUMENT:
+        fail(413, "DOCUMENT_TOO_LARGE",
+             f"This document makes {len(pieces)} chunks; the limit is {settings.MAX_CHUNKS_PER_DOCUMENT}")
+
+    # 3) Embed outside the database transaction (it can be slow)
+    try:
+        vectors = embedding_service.embed_texts([text for _, text in pieces])
+    except EmbeddingError:
+        logger.exception("Embedding failed during upload")
+        fail(503, "EMBEDDING_FAILED", "Embeddings could not be created. Please try again.")
+
+    # 4) Store all chunks in one transaction: either every chunk is saved or none
+    doc_id = uuid.uuid4().hex
+    final_title = ((title or "").strip() or _default_title(safe_name))[:200]
+    model_id = embedding_service.current_model_id()
+    rows = [
+        Document(
+            doc_id=doc_id, title=final_title, content=text, source=source, filename=safe_name,
+            page_number=page_number, chunk_index=index, file_hash=file_hash,
+            embedding_model=model_id, embedding=vector, uploaded_by=user_id,
+        )
+        for index, ((page_number, text), vector) in enumerate(zip(pieces, vectors))
+    ]
+    try:
+        db.add_all(rows)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    page_count = len({number for number, _ in pages if number is not None}) or None
+    return UploadResult(
+        doc_id=doc_id, title=final_title, filename=safe_name, source=source,
+        pages=page_count, chunks=len(rows), embedding_model=model_id,
+        message="Document uploaded and indexed successfully",
+    )
+
+
+def list_documents(db: Session) -> DocumentListOut:
+    items = [
+        DocumentOut(
+            doc_id=r[0], title=r[1], filename=r[2], source=r[3], chunks=r[4],
+            embedded_chunks=r[5], embedding_model=r[6], created_at=r[7],
+        )
+        for r in document_repository.list_documents(db)
+    ]
+    return DocumentListOut(items=items, total=len(items))
+
+
+def delete_document(db: Session, doc_id: str) -> None:
+    if document_repository.delete_by_doc_id(db, doc_id) == 0:
+        fail(404, "DOCUMENT_NOT_FOUND", "Document not found")
+
+=================== FILE: backend/app/services/product_search_service.py ===================
+"""Search products by meaning."""
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.repositories import product_embedding_repository
+from app.schemas.product import ProductHit
+from app.services import embedding_service, product_service
+
+
+def semantic_search(
+    db: Session, query: str, top_k: int = 5, *, category: str | None = None, brand: str | None = None,
+    min_price: float | None = None, max_price: float | None = None, in_stock: bool = False,
+    threshold: float | None = None,
+) -> list[ProductHit] | None:
+    """Returns hits (best first). Returns None when no product has been indexed yet,
+    so callers can fall back to the normal list. Raises EmbeddingError if the query cannot be embedded."""
+    query = " ".join(query.split())[:300]
+    model_id = embedding_service.current_model_id()
+    if not query or product_embedding_repository.count(db, model_id) == 0:
+        return None
+
+    minimum = settings.PRODUCT_SEMANTIC_MIN_SIMILARITY if threshold is None else threshold
+    vector = embedding_service.embed_texts([query])[0]
+    rows = product_embedding_repository.search(
+        db, vector, model_id, top_k, category, brand, min_price, max_price, in_stock
+    )
+    hits = []
+    for product, distance in rows:
+        similarity = round(1.0 - float(distance), 4)
+        if similarity >= minimum:
+            hits.append(ProductHit(**product_service.to_out(product).model_dump(), similarity=similarity))
+    return hits
+
+=================== FILE: backend/app/services/product_index_service.py ===================
+"""Create and refresh product embeddings."""
+import hashlib
+import logging
+
+from sqlalchemy.orm import Session
+
+from app.models import Product, ProductEmbedding
+from app.services import embedding_service
+from app.utils.product_text import product_text
+
+logger = logging.getLogger(__name__)
+BATCH = 64
+
+
+def index_products(db: Session, product_ids: list[int] | None = None, force: bool = False) -> dict:
+    """Embed active products that are new or changed. Raises EmbeddingError on failure."""
+    model_id = embedding_service.current_model_id()
+    query = db.query(Product).filter(Product.is_active.is_(True))
+    if product_ids is not None:
+        query = query.filter(Product.id.in_(product_ids))
+    products = query.order_by(Product.id).all()
+    if not products:
+        return {"active_products": 0, "indexed": 0, "skipped": 0}
+
+    existing = {
+        row.product_id: row
+        for row in db.query(ProductEmbedding).filter(
+            ProductEmbedding.product_id.in_([p.id for p in products])
+        )
+    }
+    todo = []
+    for product in products:
+        text = product_text(product)
+        digest = hashlib.sha256(f"{model_id}|{text}".encode()).hexdigest()
+        row = existing.get(product.id)
+        if force or row is None or row.text_hash != digest:
+            todo.append((product, text, digest, row))
+
+    try:
+        for start in range(0, len(todo), BATCH):
+            batch = todo[start:start + BATCH]
+            vectors = embedding_service.embed_texts([text for _, text, _, _ in batch])
+            for (product, _, digest, row), vector in zip(batch, vectors):
+                if row is not None:
+                    row.embedding, row.embedding_model, row.text_hash = vector, model_id, digest
+                else:
+                    db.add(ProductEmbedding(
+                        product_id=product.id, embedding=vector, embedding_model=model_id, text_hash=digest
+                    ))
+            db.commit()   # one commit per batch: a failure keeps earlier batches
+    except Exception:
+        db.rollback()
+        raise
+    return {"active_products": len(products), "indexed": len(todo), "skipped": len(products) - len(todo)}
+
+
+def index_product_safely(db: Session, product_id: int) -> None:
+    """Used after an admin saves a product. Search quality must never block saving."""
+    try:
+        index_products(db, [product_id])
+    except Exception:
+        db.rollback()
+        logger.exception("Could not index product %s", product_id)
+
+=================== FILE: backend/app/utils/text_chunking.py ===================
+"""Text cleaning and chunking. Pure Python: no database, no network."""
+import re
+import unicodedata
+
+# Control characters except tab, line feed, vertical tab, form feed and carriage return
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n{2,}")
+
+
+def clean_text(text: str) -> str:
+    """Normalize extracted text. Keeps paragraph breaks (blank lines)."""
+    text = unicodedata.normalize("NFKC", text)        # also turns ligatures such as "fi" into "fi"
+    text = _CONTROL_RE.sub("", text)                  # PostgreSQL cannot store NUL characters
+    text = re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", text)  # join words hyphenated across lines
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[^\S\n]+", " ", text)             # collapse spaces and tabs
+    text = re.sub(r" ?\n ?", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _split_units(text: str, max_chars: int) -> list[str]:
+    """Split text into sentences/paragraphs. Units longer than max_chars are cut at spaces."""
+    units: list[str] = []
+    for part in _SENTENCE_SPLIT.split(text):
+        part = " ".join(part.split())
+        if not part:
+            continue
+        while len(part) > max_chars:
+            cut = part.rfind(" ", 0, max_chars)
+            if cut <= 0:
+                cut = max_chars
+            units.append(part[:cut])
+            part = part[cut:].strip()
+        if part:
+            units.append(part)
+    return units
+
+
+def _overlap_tail(units: list[str], overlap_chars: int) -> tuple[list[str], int]:
+    """Take whole units from the end of a chunk to repeat at the start of the next one."""
+    tail: list[str] = []
+    size = 0
+    for unit in reversed(units):
+        added = len(unit) + (1 if tail else 0)
+        if size + added > overlap_chars:
+            break
+        tail.insert(0, unit)
+        size += added
+    return tail, size
+
+
+def chunk_text(text: str, max_chars: int = 800, overlap_chars: int = 120) -> list[str]:
+    """Pack sentences into chunks of at most max_chars. Neighbouring chunks share a small
+    overlap so an answer that sits on a boundary is not lost."""
+    chunks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for unit in _split_units(text, max_chars):
+        added = len(unit) + (1 if current else 0)
+        if current and size + added > max_chars:
+            chunks.append(" ".join(current))
+            current, size = _overlap_tail(current, overlap_chars)
+            if current and size + len(unit) + 1 > max_chars:
+                current, size = [], 0            # the overlap does not fit with this unit
+        added = len(unit) + (1 if current else 0)
+        current.append(unit)
+        size += added
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+=================== FILE: backend/app/repositories/document_repository.py ===================
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.models import Document
+
+
+def find_by_hash(db: Session, file_hash: str) -> Document | None:
+    return db.query(Document).filter(Document.file_hash == file_hash).first()
+
+
+def list_documents(db: Session):
+    """One row per uploaded document, with its chunk counts."""
+    return (
+        db.query(
+            Document.doc_id,
+            func.min(Document.title),
+            func.min(Document.filename),
+            func.min(Document.source),
+            func.count(Document.id),
+            func.count(Document.embedding),     # counts only rows that have an embedding
+            func.min(Document.embedding_model),
+            func.min(Document.created_at),
+        )
+        .group_by(Document.doc_id)
+        .order_by(func.min(Document.created_at).desc())
+        .all()
+    )
+
+
+def delete_by_doc_id(db: Session, doc_id: str) -> int:
+    count = db.query(Document).filter(Document.doc_id == doc_id).delete(synchronize_session=False)
+    db.commit()
+    return count
+
+
+def search_similar(
+    db: Session, query_vector: list[float], model_id: str, top_k: int, source: str | None
+):
+    """Nearest chunks by cosine distance (0 = identical). Only vectors from the same model."""
+    distance = Document.embedding.cosine_distance(query_vector).label("distance")
+    query = db.query(Document, distance).filter(
+        Document.embedding.isnot(None), Document.embedding_model == model_id
+    )
+    if source:
+        query = query.filter(Document.source == source)
+    return query.order_by(distance).limit(top_k).all()

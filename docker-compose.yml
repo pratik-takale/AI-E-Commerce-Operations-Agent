@@ -3,28 +3,44 @@ services:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: ecom_user
-      POSTGRES_PASSWORD: ecom_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ecom_password} # local development only
       POSTGRES_DB: ecommerce_ai
     ports:
       - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecom_user -d ecommerce_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   backend:
     build: ./backend
     environment:
-      DATABASE_URL: postgresql+psycopg2://ecom_user:ecom_password@db:5432/ecommerce_ai
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg2://ecom_user:${POSTGRES_PASSWORD:-ecom_password}@db:5432/ecommerce_ai
       REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY (32+ characters) in a .env file next to this compose file}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      RAZORPAY_ENABLED: "false"
     ports:
       - "8000:8000"
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   pgdata:

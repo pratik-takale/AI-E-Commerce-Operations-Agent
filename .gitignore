@@ -11,3 +11,12 @@ dist/
 node_modules/
 .vercel/
 backend/uploads/
+.git
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+uploads/
+.cache/
+tests/.pytest_cache/

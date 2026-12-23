@@ -69,3 +69,12 @@ class PaymentVerifyOut(BaseModel):
     order_id: int
     payment: PaymentOut
     message: str
+class MyOrderPaymentOut(BaseModel):
+    payment_id: int
+    order_id: int
+    payment_method: PaymentMethod
+    payment_status: PaymentStatus
+    amount: float
+    currency: str
+    paid_at: datetime | None = None
+    refunded_at: datetime | None = None

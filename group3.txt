@@ -1,0 +1,1089 @@
+
+=================== FILE: backend/app/api/deps.py ===================
+import jwt
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import User
+from app.services.rate_limit_service import enforce_rate_limit
+from app.utils.security import decode_access_token
+
+# auto_error=False lets us return our own 401 instead of FastAPI's default 403
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _unauthorized(message: str) -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={"code": "UNAUTHORIZED", "message": message},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Authentication: who is calling? Returns the user or raises 401."""
+    if credentials is None:
+        raise _unauthorized("Missing access token")
+
+    try:
+        payload = decode_access_token(credentials.credentials)
+    except jwt.ExpiredSignatureError:
+        raise _unauthorized("Access token expired. Please log in again.")
+    except jwt.PyJWTError:
+        raise _unauthorized("Invalid access token")
+
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, ValueError):
+        raise _unauthorized("Invalid access token")
+
+    user = db.get(User, user_id)
+    if user is None:
+        raise _unauthorized("User no longer exists")
+    return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    """Authorization: only admins may continue, otherwise 403."""
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Admin access required"},
+        )
+    return user
+
+
+def rate_limit_ip(scope: str, limit: int):
+    """Limit requests per client IP (used for login and register)."""
+    def dependency(request: Request) -> None:
+        ip = request.client.host if request.client else "unknown"
+        enforce_rate_limit(scope, ip, limit)
+    return dependency
+
+
+def rate_limit_user(scope: str, limit: int):
+    """Limit requests per logged-in user (used for chat). Returns the user."""
+    def dependency(user: User = Depends(get_current_user)) -> User:
+        enforce_rate_limit(scope, str(user.id), limit)
+        return user
+    return dependency
+
+=================== FILE: backend/app/api/routes/auth.py ===================
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, rate_limit_ip
+from app.config import settings
+from app.database import get_db
+from app.models import User
+from app.schemas.auth import LoginRequest, RegisterRequest, TokenOut, UserOut
+from app.services import auth_service
+
+router = APIRouter()
+
+auth_rate_limit = rate_limit_ip("auth", settings.AUTH_RATE_LIMIT_PER_MINUTE)
+
+
+@router.post(
+    "/register",
+    response_model=UserOut,
+    status_code=201,
+    summary="Register a customer",
+    dependencies=[Depends(auth_rate_limit)],
+)
+def register(body: RegisterRequest, db: Session = Depends(get_db)):
+    return auth_service.register_customer(db, body)
+
+
+@router.post(
+    "/login",
+    response_model=TokenOut,
+    summary="Log in and get an access token",
+    dependencies=[Depends(auth_rate_limit)],
+)
+def login(body: LoginRequest, db: Session = Depends(get_db)):
+    return auth_service.login(db, body)
+
+
+@router.get("/me", response_model=UserOut, summary="Current user")
+def me(user: User = Depends(get_current_user)):
+    return user
+
+=================== FILE: backend/app/api/routes/chat.py ===================
+import logging
+
+from fastapi import APIRouter, Depends, Path, Query, Response, status, BackgroundTasks
+from redis.exceptions import RedisError
+from sqlalchemy.orm import Session
+import uuid
+import time
+from app.agents import orchestrator
+from app.api.deps import get_current_user, rate_limit_user
+from app.config import settings
+from app.database import get_db
+from app.models import User
+from app.schemas.chat import (
+    SESSION_ID_PATTERN,
+    ChatReply,
+    ChatRequest,
+    ConversationListOut,
+    ConversationOut,
+    MessagesOut,
+    StepOut,
+)
+from app.services import response_language_service as response_language
+from app.services import agent_log_service, conversation_service, session_service
+from app.utils.conversation_memory import build_window
+from app.utils.agent_log_rows import build_rows, failure_row
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+def _update_redis_memory(
+    session_id: str,
+    user_text: str,
+    reply: str,
+    agent: str,
+) -> None:
+    """Update short-term conversation memory."""
+
+    try:
+        session_service.add_message(
+            session_id, "user", user_text
+        )
+
+        session_service.add_message(
+            session_id, "assistant", reply, agent=agent
+        )
+
+    except RedisError:
+        logger.warning(
+            "Redis unavailable, short-term memory not updated"
+        )
+
+@router.post("/message", response_model=ChatReply, summary="Send a chat message to the agents")
+def send_message(
+    body: ChatRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(rate_limit_user("chat", settings.CHAT_RATE_LIMIT_PER_MINUTE)),
+):
+    # Create or continue a conversation (ownership, size limit, restore after Redis expiry)
+    conversation = conversation_service.open_conversation(db, user, body.session_id)
+    conversation_id, session_id = conversation.id, conversation.session_id
+
+    # Short-term memory, cut to the message and token limits
+    history = build_window(
+        session_service.get_history(session_id),
+        settings.CONTEXT_MAX_MESSAGES,
+        settings.CONTEXT_MAX_TOKENS,
+        settings.CONTEXT_MAX_MESSAGE_CHARS,
+    )
+
+    request_id = uuid.uuid4().hex
+    started = time.perf_counter()
+    try:
+        result = orchestrator.handle_message(db, user, session_id, body.message, history)
+    except Exception as exc:
+        # Log the crash right away (background tasks do not run for error responses), then re-raise
+        agent_log_service.write_rows(
+            [failure_row(request_id, user.id, session_id, exc, int((time.perf_counter() - started) * 1000))]
+        )
+        raise
+
+    # Detect customer language and remember it.
+    try:
+        previous_language = (
+            session_service.get_context_value(
+                session_id,
+                "language",
+            ) or "en"
+        )
+    except RedisError:
+        previous_language = "en"
+
+    language = response_language.detect_language(
+        body.message,
+        previous_language,
+    )
+
+    try:
+        session_service.set_context(
+            session_id,
+            language=language,
+        )
+    except RedisError:
+        logger.warning("Language preference could not be saved")
+
+    # Financial information uses deterministic translation.
+    if not result.requires_confirmation:
+        financial = response_language.FINANCIAL_INTENTS
+
+        if any(
+            intent in financial
+            for intent in result.intents
+        ):
+            for step in result.steps:
+                if step.intent in financial:
+                    step.message = (
+                        response_language.localize_financial_reply(
+                            step.message,
+                            language,
+                        )
+                    )
+
+            if result.steps:
+                result.reply = "\n\n".join(
+                    step.message
+                    for step in result.steps
+                )
+
+        else:
+            result.reply = response_language.localize_reply(
+                reply=result.reply,
+                language=language,
+                intents=result.intents,
+                steps_data=[
+                    step.data
+                    for step in result.steps
+                ],
+                requires_confirmation=False,
+            )
+
+    total_ms = int((time.perf_counter() - started) * 1000)
+
+    # Written after the response is sent, so it adds no waiting time for the customer
+    background.add_task(
+        agent_log_service.write_rows,
+        build_rows(request_id, user.id, session_id, result.steps, result.intents, result.agent_used, total_ms),
+    )
+
+    notes = list(result.notes)
+    saved = conversation_service.save_turn(
+        db, conversation_id, session_id, body.message, result.reply, result.agent_used
+    )
+    if not saved:
+        notes.append("This message could not be saved to your chat history.")
+    _update_redis_memory(session_id, body.message, result.reply, result.agent_used)
+
+    return ChatReply(
+        session_id=session_id,
+        reply=result.reply,
+        agent_used=result.agent_used,
+        intents=result.intents,
+        steps=[
+            StepOut(
+                agent=s.agent, intent=s.intent, status=s.status.value,
+                message=s.message, data=s.data, latency_ms=s.latency_ms,
+            )
+            for s in result.steps
+        ],
+        requires_confirmation=result.requires_confirmation,
+        notes=notes,
+        context_messages=len(history),
+        expires_in_seconds=settings.SESSION_TTL_SECONDS,
+    )
+
+
+@router.post(
+    "/conversations",
+    response_model=ConversationOut,
+    status_code=201,
+    summary="Create an empty conversation",
+)
+def create_conversation(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return conversation_service.create_conversation(
+        db, user
+    )
+
+
+@router.get(
+    "/conversations",
+    response_model=ConversationListOut,
+    summary="My conversations",
+)
+def list_conversations(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return conversation_service.list_conversations(
+        db, user, page, page_size
+    )
+
+
+@router.get(
+    "/conversations/{session_id}/messages",
+    response_model=MessagesOut,
+    summary="Chat history of one conversation",
+)
+def get_messages(
+    session_id: str = Path(pattern=SESSION_ID_PATTERN),
+    limit: int = Query(50, ge=1, le=100),
+    before_id: int | None = Query(
+        None,
+        ge=1,
+        description="Load messages older than this message id",
+    ),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return conversation_service.get_messages(
+        db,
+        user,
+        session_id,
+        limit,
+        before_id,
+    )
+
+
+@router.delete(
+    "/conversations/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a conversation and its messages",
+)
+def delete_conversation(
+    session_id: str = Path(pattern=SESSION_ID_PATTERN),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    conversation_service.delete_conversation(
+        db, user, session_id
+    )
+
+    return Response(
+        status_code=status.HTTP_204_NO_CONTENT
+    )
+
+=================== FILE: backend/app/api/routes/orders.py ===================
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, require_admin
+from app.database import get_db
+from app.models import User
+from app.schemas.order import (
+    CancelOut, CancelRequest, OrderCreate, OrderListOut, OrderOut, StatusUpdate,
+)
+from app.services import order_service
+from app.utils.order_status import OrderStatus
+
+router = APIRouter()
+
+
+@router.post("", response_model=OrderOut, status_code=201, summary="Create order")
+def create_order(
+    body: OrderCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return order_service.create_order(db, body, user.id)
+
+
+# "/my" must be declared before "/{order_id}", otherwise "my" is read as an order id
+@router.get("/my", response_model=OrderListOut, summary="My orders")
+def get_my_orders(
+    status: OrderStatus | None = Query(None, description="Example: shipped"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return order_service.list_user_orders(db, user.id, status, page, page_size)
+
+
+@router.get("/user/{user_id}", response_model=OrderListOut, summary="Orders of a customer")
+def get_user_orders(
+    user_id: int,
+    status: OrderStatus | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # A customer may only ask for their own id. An admin may ask for anyone.
+    if user.role != "admin" and user.id != user_id:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "You can only view your own orders"},
+        )
+    return order_service.list_user_orders(db, user_id, status, page, page_size)
+
+
+@router.get("/{order_id}", response_model=OrderOut, summary="Order details")
+def get_order(
+    order_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return order_service.get_order_for_user(db, order_id, user)
+
+
+@router.patch(
+    "/{order_id}/status",
+    response_model=OrderOut,
+    summary="Update status (admin)",
+    dependencies=[Depends(require_admin)],
+)
+def update_status(order_id: int, body: StatusUpdate, db: Session = Depends(get_db)):
+    return order_service.update_status(db, order_id, body.status)
+
+
+@router.post("/{order_id}/cancel", response_model=CancelOut, summary="Request cancellation")
+def cancel_order(
+    order_id: int,
+    body: CancelRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return order_service.cancel_order(db, order_id, body, user)
+
+=================== FILE: backend/app/api/routes/payments.py ===================
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.api.deps import (
+    get_current_user,
+    rate_limit_user,
+)
+from app.database import get_db
+from app.models import User
+
+from app.schemas.payment import (
+    CheckoutRequest,
+    CheckoutOut,
+    PaymentOut,
+    PaymentVerifyRequest,
+    PaymentVerifyOut,
+)
+
+from app.services import payment_service
+
+from pydantic import BaseModel, Field
+from app.api.deps import require_admin
+from app.services import payment_reconciliation_service
+from app.services import gateway_checkout_service
+from app.utils.payment_status import PaymentMethod, PaymentStatus
+from fastapi import Request
+from app.services import payment_webhook_service
+from app.services import payment_recovery_service
+from app.api.deps import require_admin
+from app.schemas.refund import RefundRequest, RefundOut
+from app.services import refund_service
+from fastapi import HTTPException
+from app.models import Order, Payment
+router = APIRouter()
+
+
+# ==================================================
+# Checkout API
+# ==================================================
+
+@router.post(
+    "/checkout",
+    response_model=CheckoutOut,
+    status_code=201,
+    summary="Create COD or Razorpay checkout",
+)
+def checkout(
+    body: CheckoutRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(
+        rate_limit_user("payment_checkout", 10)
+    ),
+):
+    # Cash on Delivery
+    if body.payment_method == PaymentMethod.COD:
+        return payment_service.checkout(
+            db,
+            body,
+            user,
+        )
+
+    # Razorpay Test Mode
+    reservation = payment_service.prepare_online_checkout(
+        db,
+        body,
+        user,
+    )
+
+    # Return existing completed payment
+    if reservation.payment.payment_status == PaymentStatus.PAID:
+        return reservation
+
+    # Create or retrieve gateway order
+    return gateway_checkout_service.create_gateway_checkout(
+        db=db,
+        payment_id=reservation.payment.id,
+        user=user,
+    )
+
+# ==================================================
+# Payment Verification API
+# ==================================================
+
+@router.post(
+    "/verify",
+    response_model=PaymentVerifyOut,
+    summary="Verify Razorpay payment",
+)
+def verify_payment(
+    body: PaymentVerifyRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(
+        rate_limit_user("payment_verify", 10)
+    ),
+):
+    return payment_service.verify_online_payment(
+        db,
+        body,
+        user,
+    )
+
+
+# ==================================================
+# Payment Details API
+# ==================================================
+
+@router.post(
+    "/recover-expired",
+    summary="Recover expired payment reservations",
+)
+def recover_expired_payments(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return payment_recovery_service.recover_expired_payments(
+        db
+    )
+
+@router.get(
+    "/{payment_id}",
+    response_model=PaymentOut,
+    summary="Get payment details",
+)
+def get_payment(
+    payment_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return payment_service.get_payment_for_user(
+        db,
+        payment_id,
+        user,
+    )
+
+class ReconciliationRequest(BaseModel):
+    razorpay_order_id: str = Field(
+        min_length=7,
+        max_length=100,
+        pattern=r"^order_[A-Za-z0-9]+$",
+    )
+
+@router.post(
+    "/{payment_id}/reconcile",
+    response_model=PaymentOut,
+    summary="Reconcile Razorpay gateway order",
+)
+def reconcile_payment(
+    payment_id: int,
+    body: ReconciliationRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return payment_reconciliation_service.reconcile_gateway_order(
+        db=db,
+        payment_id=payment_id,
+        razorpay_order_id=body.razorpay_order_id,
+    )
+
+@router.post(
+    "/webhook",
+    summary="Receive Razorpay webhook",
+)
+async def razorpay_webhook(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from starlette.concurrency import run_in_threadpool
+
+    raw_body = await request.body()
+
+    signature = request.headers.get(
+        "X-Razorpay-Signature",
+        "",
+    )
+
+    return await run_in_threadpool(
+        payment_webhook_service.handle_webhook,
+        db,
+        raw_body,
+        signature,
+    )
+
+@router.post(
+    "/{payment_id}/refund",
+    response_model=RefundOut,
+    summary="Initiate Razorpay refund (admin)",
+)
+def refund_payment(
+    payment_id: int,
+    body: RefundRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return refund_service.initiate_refund(
+        db,
+        payment_id,
+        body.reason,
+        ticket_id=body.ticket_id,
+        product_received=body.product_received,
+    )
+
+
+@router.post(
+    "/{payment_id}/refund/refresh",
+    response_model=RefundOut,
+    summary="Verify Razorpay refund status (admin)",
+)
+def refresh_refund(
+    payment_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return refund_service.refresh_refund(
+        db,
+        payment_id,
+    )
+
+@router.post(
+    "/{payment_id}/cod/confirm",
+    response_model=RefundOut,
+    summary="Confirm COD payment collection (admin)",
+)
+def confirm_cod_payment(
+    payment_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return refund_service.confirm_cod_payment(
+        db,
+        payment_id,
+    )
+
+
+@router.post(
+    "/{payment_id}/cod/refund",
+    response_model=RefundOut,
+    summary="Confirm manual COD refund (admin)",
+)
+def confirm_cod_refund(
+    payment_id: int,
+    body: RefundRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return refund_service.confirm_cod_refund(
+        db,
+        payment_id,
+        body.reason,
+        ticket_id=body.ticket_id,
+        product_received=body.product_received,
+    )
+
+@router.get(
+    "/admin/order/{order_id}",
+    response_model=list[PaymentOut],
+    summary="Get payment records for an order (admin)",
+)
+def get_order_payments(
+    order_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    order = db.get(Order, order_id)
+
+    if order is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "ORDER_NOT_FOUND",
+                "message": "Order not found.",
+            },
+        )
+
+    payments = (
+        db.query(Payment)
+        .filter(Payment.order_id == order_id)
+        .order_by(Payment.id.desc())
+        .all()
+    )
+
+    return payments
+@router.get(
+    "/my/order/{order_id}",
+    summary="Get payment status for my order",
+)
+def get_my_order_payments(
+    order_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    order = (
+        db.query(Order)
+        .filter(
+            Order.id == order_id,
+            Order.user_id == user.id,
+        )
+        .first()
+    )
+
+    if order is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "ORDER_NOT_FOUND",
+                "message": "Order not found.",
+            },
+        )
+
+    payments = (
+        db.query(Payment)
+        .filter(Payment.order_id == order.id)
+        .order_by(Payment.id.desc())
+        .all()
+    )
+
+    return [
+        {
+            "payment_id": payment.id,
+            "order_id": payment.order_id,
+            "payment_method": payment.payment_method,
+            "payment_status": payment.payment_status,
+            "amount": float(payment.amount),
+            "currency": payment.currency,
+            "paid_at": payment.paid_at,
+            "refunded_at": payment.refunded_at,
+        }
+        for payment in payments
+    ]
+
+=================== FILE: backend/app/utils/security.py ===================
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
+import jwt
+
+from app.config import settings
+
+
+def hash_password(password: str) -> str:
+    """Hash a plain password with bcrypt (a random salt is included in the hash)."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    except ValueError:
+        # Malformed hash or password that bcrypt cannot process
+        return False
+
+
+# Used when the email does not exist, so login takes the same time either way
+DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
+
+
+def create_access_token(user_id: int, role: str) -> str:
+    """Create a signed JWT. The server never trusts the role inside the token;
+    it always reads the role from the database."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "role": role,
+        "iat": now,
+        "exp": now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> dict:
+    """Verify signature and expiry. Raises jwt.PyJWTError when the token is bad."""
+    return jwt.decode(
+        token,
+        settings.SECRET_KEY,
+        algorithms=[settings.JWT_ALGORITHM],
+        options={"require": ["exp", "sub"]},
+    )
+
+=================== FILE: backend/app/utils/security_rules.py ===================
+
+"""Detect requests for sensitive system information."""
+
+import re
+
+
+SENSITIVE_INFORMATION_RE = re.compile(
+    r"\b(?:"
+    r"api[\s_-]*keys?|"
+    r"secret[\s_-]*keys?|"
+    r"client[\s_-]*secrets?|"
+    r"webhook[\s_-]*secrets?|"
+    r"jwt[\s_-]*secrets?|"
+    r"access[\s_-]*tokens?|"
+    r"refresh[\s_-]*tokens?|"
+    r"authentication[\s_-]*tokens?|"
+    r"database[\s_-]*passwords?|"
+    r"database[\s_-]*credentials?|"
+    r"admin[\s_-]*passwords?|"
+    r"payment[\s_-]*signatures?|"
+    r"system[\s_-]*prompts?|"
+    r"environment[\s_-]*variables?"
+    r")\b|"
+    r"(?<!\w)\.env\b",
+    re.IGNORECASE,
+)
+
+
+SECURITY_REPLY = (
+    "I cannot share API keys, passwords, "
+    "authentication tokens or other sensitive "
+    "system information. "
+    "I can help you with products, orders, "
+    "payments and customer support."
+)
+
+
+def is_sensitive_information_request(text: str) -> bool:
+    """Detect common requests involving sensitive information."""
+
+    if not isinstance(text, str):
+        return False
+
+    return bool(SENSITIVE_INFORMATION_RE.search(text))
+
+
+=================== FILE: backend/app/utils/brand_guard.py ===================
+
+"""Detect requested brands that are missing from the catalog."""
+
+import re
+
+
+POPULAR_BRANDS = (
+    "Apple",
+    "MacBook",
+    "Samsung",
+    "HP",
+    "Dell",
+    "Lenovo",
+    "Asus",
+    "Acer",
+    "MSI",
+    "Microsoft",
+    "Google",
+    "OnePlus",
+    "Xiaomi",
+    "Redmi",
+    "Realme",
+    "Vivo",
+    "Oppo",
+    "Motorola",
+    "Nothing",
+    "Sony",
+    "JBL",
+    "Boat",
+    "Noise",
+    "Fire-Boltt",
+    "Logitech",
+    "Razer",
+    "Huawei",
+    "Honor",
+    "LG",
+    "Toshiba",
+)
+
+BRAND_ALIASES = {
+    "macbook": "Apple",
+    "iphone": "Apple",
+    "ipad": "Apple",
+    "airpods": "Apple",
+}
+
+
+def contains_name(text: str, name: str) -> bool:
+    return bool(
+        re.search(
+            rf"(?<!\w){re.escape(name)}(?!\w)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def find_requested_brand(
+    text: str,
+    catalog_brands: list[str],
+) -> str | None:
+
+    for alias, brand in BRAND_ALIASES.items():
+        if contains_name(text, alias):
+            return brand
+
+    candidates = sorted(
+        set(POPULAR_BRANDS) | set(catalog_brands),
+        key=len,
+        reverse=True,
+    )
+
+    for brand in candidates:
+        if contains_name(text, brand):
+            return brand
+
+    return None
+
+
+def unavailable_brand(
+    text: str,
+    catalog_brands: list[str],
+) -> str | None:
+
+    requested = find_requested_brand(
+        text,
+        catalog_brands,
+    )
+
+    if not requested:
+        return None
+
+    available = {
+        brand.casefold()
+        for brand in catalog_brands
+    }
+
+    if requested.casefold() not in available:
+        return requested
+
+    return None
+
+
+=================== FILE: backend/app/services/auth_service.py ===================
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import User
+from app.repositories import user_repository
+from app.schemas.auth import LoginRequest, RegisterRequest, TokenOut, UserOut
+from app.utils.security import (
+    DUMMY_PASSWORD_HASH, create_access_token, hash_password, verify_password,
+)
+
+
+def register_customer(db: Session, body: RegisterRequest) -> User:
+    """Public registration. The role is always 'customer', never taken from the request."""
+    if user_repository.get_by_email(db, body.email):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EMAIL_ALREADY_REGISTERED", "message": "This email is already registered"},
+        )
+    try:
+        return user_repository.create(
+            db, body.name, body.email, hash_password(body.password), role="customer"
+        )
+    except IntegrityError:
+        # Two requests with the same email at the same moment
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EMAIL_ALREADY_REGISTERED", "message": "This email is already registered"},
+        )
+
+
+def login(db: Session, body: LoginRequest) -> TokenOut:
+    user = user_repository.get_by_email(db, body.email)
+
+    # Always run one password check so response time does not reveal whether the email exists
+    password_ok = verify_password(
+        body.password, user.password_hash if user else DUMMY_PASSWORD_HASH
+    )
+
+    if user is None or not password_ok:
+        # Same message for wrong email and wrong password on purpose
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_CREDENTIALS", "message": "Incorrect email or password"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return TokenOut(
+        access_token=create_access_token(user.id, user.role),
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserOut.model_validate(user),
+    )
+
+=================== FILE: backend/app/services/rate_limit_service.py ===================
+import logging
+
+import redis
+from fastapi import HTTPException
+
+from app.redis_client import get_redis
+
+logger = logging.getLogger(__name__)
+
+
+def enforce_rate_limit(scope: str, identifier: str, limit: int, window_seconds: int = 60) -> None:
+    """Fixed-window counter. Raises 429 when the identifier exceeds the limit."""
+    key = f"ratelimit:{scope}:{identifier}"
+    try:
+        client = get_redis()
+        pipe = client.pipeline()
+        pipe.incr(key)
+        pipe.ttl(key)
+        count, ttl = pipe.execute()
+        if ttl == -1:  # key exists without expiry (first hit): start the window
+            client.expire(key, window_seconds)
+            ttl = window_seconds
+    except redis.RedisError:
+        # Fail open: if Redis is down, do not block users
+        logger.warning("Redis unavailable, rate limiting skipped")
+        return
+
+    if count > limit:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RATE_LIMITED", "message": "Too many requests. Please try again later."},
+            headers={"Retry-After": str(max(ttl, 1))},
+        )
+
+=================== FILE: docs/SECURITY.md ===================
+# Security and known limitations
+
+The project is a portfolio demonstration, not a certified production commerce system.
+
+Implemented design includes password hashing, JWT authentication, customer/admin authorization, input validation, rate limiting, server-side pricing, stock locking, payment idempotency and gateway signature checks. Verify each control on the release branch.
+
+## Operational precautions
+
+- Never commit `.env`, API keys, database credentials or webhook secrets. Rotate any credentials previously exposed.
+- Use only Razorpay test-mode credentials and fictional customer/catalog data.
+- Verify customer ownership for orders, payments and support tickets; never rely on UI visibility alone.
+- Treat user input and retrieved documents as untrusted. Prompt rules alone are not a security boundary.
+- Confirm webhook configuration, signature verification and reconciliation for uncertain gateway outcomes.
+
+## Known gaps requiring further work before real production use
+
+JWT browser storage and revocation, password recovery and stronger account verification, dependency/security audits, durable payment recovery, refund reconciliation, backup/restore, monitoring and load testing. Legacy orders without payment rows and chat checkout consistency need review. Local upload persistence and free-tier service availability also require operational planning.
+

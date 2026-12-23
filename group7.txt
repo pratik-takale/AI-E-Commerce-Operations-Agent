@@ -1,0 +1,1180 @@
+
+=================== FILE: backend/app/services/session_service.py ===================
+import json
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+
+from app.config import settings
+from app.redis_client import get_redis
+
+
+def _meta_key(session_id: str) -> str:
+    return f"session:{session_id}"
+
+
+def _messages_key(session_id: str) -> str:
+    return f"session:{session_id}:messages"
+
+
+def create_session(user_id: int, session_id: str | None = None) -> str:
+    """Create an empty session owned by the user. It expires automatically."""
+    session_id = session_id or uuid.uuid4().hex
+    key = _meta_key(session_id)
+    pipe = get_redis().pipeline()
+    pipe.hset(
+        key,
+        mapping={
+            "user_id": str(user_id),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    pipe.expire(key, settings.SESSION_TTL_SECONDS)
+    pipe.execute()
+    return session_id
+
+
+def require_session(session_id: str, user_id: int) -> None:
+    """Raise 404 if the session is missing, expired, or belongs to another user."""
+    owner = get_redis().hget(_meta_key(session_id), "user_id")
+    if owner is None or owner != str(user_id):
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "Session not found or expired. Please start a new chat.",
+            },
+        )
+
+
+def add_message(session_id: str, role: str, content: str, agent: str | None = None) -> None:
+    """Append a message, keep only the latest N, and extend the expiry (sliding expiry)."""
+    entry = json.dumps(
+        {
+            "role": role,
+            "content": content,
+            "agent": agent,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    ttl = settings.SESSION_TTL_SECONDS
+    pipe = get_redis().pipeline()
+    pipe.rpush(_messages_key(session_id), entry)
+    pipe.ltrim(_messages_key(session_id), -settings.SESSION_MAX_MESSAGES, -1)
+    pipe.expire(_messages_key(session_id), ttl)
+    pipe.expire(_meta_key(session_id), ttl)
+    pipe.execute()
+
+
+def get_history(session_id: str) -> list[dict]:
+    raw = get_redis().lrange(_messages_key(session_id), 0, -1)
+    return [json.loads(item) for item in raw]
+
+
+def end_session(session_id: str) -> None:
+    get_redis().delete(_meta_key(session_id), _messages_key(session_id))
+def set_context(session_id: str, **fields) -> None:
+    """Remember small facts about the conversation (for example the last product)."""
+    key = _meta_key(session_id)
+    pipe = get_redis().pipeline()
+    pipe.hset(key, mapping={name: str(value) for name, value in fields.items()})
+    pipe.expire(key, settings.SESSION_TTL_SECONDS)
+    pipe.execute()
+
+
+def get_context_value(session_id: str, name: str) -> str | None:
+    return get_redis().hget(_meta_key(session_id), name)
+CONTEXT_FIELDS = (
+    "last_product_id",
+    "last_product_ids",
+    "last_order_id",
+    "last_order_ids",
+    "awaiting_order_id",
+    "reply_language",
+    "last_product_category",
+    "last_product_brand",
+    "last_min_price",
+    "last_max_price",
+    "last_recommended_price",
+    "last_product_use_case",
+)
+def session_exists(session_id: str, user_id: int) -> bool:
+    return get_redis().hget(_meta_key(session_id), "user_id") == str(user_id)
+
+
+def get_context(session_id: str) -> dict[str, str]:
+    """Short-term memory values of this session (only fields that are set)."""
+    values = get_redis().hmget(_meta_key(session_id), list(CONTEXT_FIELDS))
+    return {name: value for name, value in zip(CONTEXT_FIELDS, values) if value is not None}
+
+
+def restore_session(session_id: str, user_id: int, messages: list[dict], context: dict) -> None:
+    """Rebuild an expired Redis session from the database copy."""
+    meta, history = _meta_key(session_id), _messages_key(session_id)
+    ttl = settings.SESSION_TTL_SECONDS
+    mapping = {"user_id": str(user_id), "created_at": datetime.now(timezone.utc).isoformat()}
+    mapping.update({name: str(context[name]) for name in CONTEXT_FIELDS if context.get(name) is not None})
+
+    pipe = get_redis().pipeline()
+    pipe.delete(meta, history)
+    pipe.hset(meta, mapping=mapping)
+    for message in messages:
+        pipe.rpush(history, json.dumps(message))
+    pipe.expire(meta, ttl)
+    if messages:
+        pipe.expire(history, ttl)
+    pipe.execute()
+
+=================== FILE: backend/app/services/cache_service.py ===================
+import logging
+
+import redis
+
+from app.redis_client import get_redis
+
+logger = logging.getLogger(__name__)
+
+
+def product_key(product_id: int) -> str:
+    return f"cache:product:{product_id}"
+
+
+def get_value(key: str) -> str | None:
+    """Read from cache. If Redis is down, behave as a cache miss."""
+    try:
+        return get_redis().get(key)
+    except redis.RedisError:
+        logger.warning("Redis unavailable, cache read skipped")
+        return None
+
+
+def set_value(key: str, value: str, ttl_seconds: int) -> None:
+    try:
+        get_redis().set(key, value, ex=ttl_seconds)
+    except redis.RedisError:
+        logger.warning("Redis unavailable, cache write skipped")
+
+
+def invalidate_products(product_ids: list[int]) -> None:
+    """Delete cached product data after price, details or stock changed."""
+    if not product_ids:
+        return
+    try:
+        get_redis().delete(*[product_key(pid) for pid in set(product_ids)])
+    except redis.RedisError:
+        logger.warning("Redis unavailable, cache invalidation skipped")
+
+=================== FILE: backend/app/services/pending_action_service.py ===================
+"""A pending action waits for the user to say 'confirm'. Stored in Redis with an expiry."""
+import json
+
+from app.config import settings
+from app.redis_client import get_redis
+
+
+def _key(session_id: str) -> str:
+    return f"pending:{session_id}"
+
+
+def _load(raw: str | None, user_id: int) -> dict | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if data.get("user_id") == user_id else None
+
+
+def save(session_id: str, user_id: int, action: dict) -> None:
+    payload = {**action, "user_id": user_id}
+    get_redis().set(_key(session_id), json.dumps(payload), ex=settings.PENDING_ACTION_TTL_SECONDS)
+
+
+def peek(session_id: str, user_id: int) -> dict | None:
+    return _load(get_redis().get(_key(session_id)), user_id)
+
+
+def consume(session_id: str, user_id: int) -> dict | None:
+    """Read and delete in one atomic step, so a double 'confirm' can run the action only once."""
+    return _load(get_redis().getdel(_key(session_id)), user_id)
+
+
+def clear(session_id: str) -> None:
+    get_redis().delete(_key(session_id))
+
+=================== FILE: backend/app/services/agent_log_service.py ===================
+import logging
+from datetime import datetime, timedelta, timezone
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import AgentLog
+
+logger = logging.getLogger(__name__)
+
+
+def write_rows(rows: list[dict]) -> None:
+    """Save log rows in their own database session. Never raises: monitoring must not break chat."""
+    if not rows:
+        return
+    db = SessionLocal()
+    try:
+        db.add_all([AgentLog(**row) for row in rows])
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not write agent logs")
+    finally:
+        db.close()
+
+
+def purge_old() -> int:
+    """Delete logs older than AGENT_LOG_RETENTION_DAYS. Returns the number of deleted rows."""
+    db = SessionLocal()
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=settings.AGENT_LOG_RETENTION_DAYS)
+        deleted = db.query(AgentLog).filter(AgentLog.created_at < cutoff).delete(synchronize_session=False)
+        db.commit()
+        return deleted
+    except Exception:
+        db.rollback()
+        logger.exception("Could not purge agent logs")
+        return 0
+    finally:
+        db.close()
+
+=================== FILE: docs/DEPLOYMENT.md ===================
+# Deployment guide
+
+Previously deployed endpoints: frontend https://technest-ai-taupe.vercel.app and backend https://technest-backend-8jnn.onrender.com. Confirm current availability and branch/commit before publishing.
+
+## Backend — Render
+
+- Root directory: `backend`
+- Build command: `pip install -r requirements.txt`
+- Start command: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`
+- Python: previously deployed using 3.13.4.
+- Provision PostgreSQL with pgvector support and Redis.
+- Set `ENVIRONMENT=production`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `CORS_ORIGINS` and applicable LLM/payment variables using the provider's secret settings.
+- Set CORS to the exact HTTPS frontend origin. Use Razorpay test credentials only.
+
+## Frontend — Vercel
+
+Root directory `frontend`, Vite framework, build `npm run build`, output `dist`. Set `VITE_API_URL` to the actual backend origin without a duplicated variable name. Verify direct navigation to client-side routes after deployment.
+
+## Initialization
+
+From the backend directory with the intended database configured, run migrations first. Locate and review `create_admin.py`, `seed_catalog.py`, `index_products.py` and `ingest_docs.py` in the repository before executing them. Use the actual script paths; their current locations are not independently verified here. Create an admin securely, seed fictional data only when appropriate, index products and ingest approved policy documents. Never expose credentials in screenshots, commits or documentation.
+
+## Release
+
+Run tests and frontend build locally, review changes and secrets, push the feature branch, verify CI, merge into main, and redeploy both services. Verify live registration, catalog, chat, checkout, admin authorization and policy retrieval. Check free-tier database expiry, Redis eviction and cold-start behavior. Maintain a backup and rollback plan before migrations on persistent data.
+
+
+=================== FILE: docs/TESTING.md ===================
+# Testing and release checklist
+
+Previous baseline: 119 backend tests passed, frontend build succeeded and GitHub CI passed, as reported during development. No latest-branch execution is claimed by this document.
+
+## Commands
+
+From backend with the correct virtual environment and test dependencies:
+
+```powershell
+python -m pip check
+python -m pytest tests -v
+alembic current
+```
+
+From frontend:
+
+```powershell
+npm ci
+npm run build
+```
+
+## Release acceptance checks
+
+- [ ] Fresh database migrations succeed with pgvector available.
+- [ ] Registration, login and role restrictions work.
+- [ ] Product catalog, stock, cart and checkout work.
+- [ ] Cheapest and most expensive queries match independent SQL results in the same conversation.
+- [ ] Specification filters reject nonmatching products, including combined constraints and missing specifications.
+- [ ] Follow-up memory does not override explicit new searches.
+- [ ] Order tracking and ticket/payment status reject cross-customer access.
+- [ ] Policy retrieval returns relevant evidence or an appropriate no-match response.
+- [ ] COD and Razorpay test checkout, duplicate requests and cancellation behave correctly.
+- [ ] Return/refund workflow and uncertain payment recovery are checked.
+- [ ] Frontend build and CI pass on the release commit.
+- [ ] Live storefront and API are verified after deployment.
+
+Record actual test count, commit SHA, date and deployment URLs when completing the release. Do not mark unchecked items as passed.
+
+
+=================== FILE: README.md ===================
+# TechNest AI — AI E-Commerce Operations Agent
+
+### Intelligent Shopping. Agentic AI. Automated E-Commerce Operations.
+
+![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi)
+![React](https://img.shields.io/badge/React-Frontend-61DAFB?logo=react)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql)
+![Redis](https://img.shields.io/badge/Redis-Memory-DC382D?logo=redis)
+![AI](https://img.shields.io/badge/AI-Multi--Agent-purple)
+![RAG](https://img.shields.io/badge/RAG-Enabled-orange)
+![Tests](https://img.shields.io/badge/Reported_Tests-288_Passed-brightgreen)
+![Deployment](https://img.shields.io/badge/Deployment-Portfolio_Demo-blue)
+
+## Project Overview
+
+TechNest AI is an AI-powered, full-stack e-commerce operations platform designed to transform traditional online shopping into an intelligent, conversational experience.
+
+The platform integrates Generative AI, Agentic AI, Large Language Models (LLMs), Retrieval-Augmented Generation (RAG), and specialized AI agents to assist customers throughout their shopping journey.
+
+Customers can discover products, receive personalized recommendations, check inventory, track orders, request returns, raise support tickets, and retrieve payment information through a conversational AI assistant.
+
+The system combines AI-driven decision-making with structured business rules, transactional REST APIs, database-backed information, and secure customer workflows.
+
+Developed as part of a six-month AI Engineering internship at Code Spyder Pvt. Ltd.
+
+---
+
+## Live Demo
+
+| Resource                  | Link                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| Live Application          | [TechNest AI](https://technest-ai-taupe.vercel.app)                                       |
+| Swagger API Documentation | [FastAPI Docs](https://technest-backend-8jnn.onrender.com/docs)                           |
+| GitHub Repository         | [Source Code](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent)            |
+| CI/CD Pipeline            | [GitHub Actions](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent/actions) |
+
+> This application is a portfolio demonstration using fictional catalog data and Razorpay test-mode payments. Free-tier hosting may introduce initial cold-start delays.
+
+---
+
+## Project Highlights
+
+| Metric                      | Details                                    |
+| --------------------------- | ------------------------------------------ |
+| Specialized AI Agents       | 5                                          |
+| Automated Backend Tests     | 288 passed in the reported development run |
+| Vector Embedding Dimensions | 384                                        |
+| AI Architecture             | Multi-Agent Orchestration                  |
+| Knowledge Retrieval         | RAG with pgvector                          |
+| Conversation State          | Redis                                      |
+| Payment Methods             | Razorpay Test Mode and COD                 |
+| Application Interfaces      | Customer Storefront and Admin Dashboard    |
+| Deployment Platforms        | Render and Vercel                          |
+
+---
+
+## Problem Statement
+
+Traditional e-commerce platforms require customers to manually search products, compare specifications, check stock availability, navigate order pages, and contact customer support for assistance.
+
+TechNest AI addresses these challenges by providing a centralized conversational assistant that understands customer requests, retrieves relevant information, and coordinates specialized AI agents to perform supported operations.
+
+### Objectives
+
+- Improve product discovery through intelligent recommendations.
+- Reduce manual customer support interactions.
+- Provide database-backed inventory and order information.
+- Retrieve accurate policy information using RAG.
+- Maintain contextual conversations using Redis.
+- Coordinate multiple specialized AI agents.
+- Protect sensitive customer and payment information.
+- Automate supported e-commerce workflows through REST APIs.
+
+---
+
+## Multi-Agent AI Architecture
+
+The platform uses five specialized AI agents coordinated by a central orchestrator.
+
+### 1. Product Agent
+
+Responsible for intelligent product discovery and recommendations.
+
+- Product search and comparison.
+- Budget-based recommendations.
+- Brand and category filtering.
+- Cheapest and most expensive product discovery.
+- Rating-based recommendations.
+- RAM, processor and storage filtering.
+- Gaming, programming, studying and office-use recommendations.
+- Brand availability validation.
+- Customer-friendly clarification for ambiguous requests.
+- Context-aware product follow-ups.
+
+### 2. Inventory Agent
+
+Provides current inventory information from the database.
+
+- Product availability verification.
+- Available stock quantity.
+- In-stock and out-of-stock responses.
+- Brand and product matching.
+- Context-aware availability queries.
+- Polite responses for unavailable products.
+
+### 3. Order Agent
+
+Manages supported customer order operations.
+
+- AI-assisted order creation.
+- Order confirmation workflow.
+- Latest order tracking.
+- Specific order lookup.
+- Recent order history.
+- Order status information.
+- Cancellation assistance.
+- Customer ownership validation.
+
+Sensitive order operations require confirmation and applicable business-rule validation.
+
+### 4. Support Agent
+
+Handles customer service and policy-related requests.
+
+- Complaint registration.
+- Damaged and incorrect product assistance.
+- Support ticket creation.
+- Ticket priority classification.
+- Support ticket tracking.
+- Return request assistance.
+- Cancellation eligibility guidance.
+- RAG-powered FAQ responses.
+- Policy document source references.
+- Customer-friendly support responses.
+
+### 5. Payment Agent
+
+A read-only agent responsible for financial information retrieval.
+
+- Payment status tracking.
+- Payment method identification.
+- Cash on Delivery information.
+- Online payment status.
+- Refund status tracking.
+- Return status tracking.
+- Support team updates.
+- Missing payment record handling.
+- Strict customer ownership validation.
+
+The Payment Agent does not autonomously execute payments or refunds.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    U[Customer / Administrator] --> UI[React Frontend]
+    UI --> API[FastAPI REST API]
+
+    API --> AUTH[Authentication and Authorization]
+    API --> ORCH[AI Agent Orchestrator]
+
+    ORCH --> INTENT[Intent Classification]
+    INTENT --> LLM[Groq LLM]
+    ORCH --> MEM[Redis Conversation State]
+
+    ORCH --> PA[Product Agent]
+    ORCH --> IA[Inventory Agent]
+    ORCH --> OA[Order Agent]
+    ORCH --> SA[Support Agent]
+    ORCH --> PM[Payment Agent]
+
+    PA --> DB[(PostgreSQL)]
+    IA --> DB
+    OA --> DB
+    SA --> DB
+    PM --> DB
+
+    SA --> RAG[RAG Knowledge Retrieval]
+    RAG --> EMB[Embedding Model]
+    RAG --> VECTOR[pgvector]
+    VECTOR --> DB
+    RAG --> LLM
+
+    API --> CHECKOUT[Checkout Services]
+    CHECKOUT --> GATEWAY[Razorpay Test Gateway]
+    CHECKOUT --> DB
+
+    API --> MONITOR[Agent Monitoring]
+    MONITOR --> DB
+```
+
+---
+
+## AI Request Processing Workflow
+
+```mermaid
+flowchart TD
+    A[Customer Message] --> B[Security and Input Validation]
+    B --> C[Query Normalization]
+    C --> D[Intent Classification]
+    D --> E[Conversation Context Retrieval]
+    E --> F[Agent Selection]
+    F --> G[Specialized Agent Execution]
+    G --> H[Database / RAG Retrieval]
+    H --> I[Business Rule Validation]
+    I --> J[Customer-Friendly Response]
+    J --> K[Conversation Context Update]
+```
+
+The orchestrator combines deterministic intent classification, LLM-assisted interpretation, product resolution, conversation context and specialized agent execution.
+
+Write operations are controlled by application-level validation rather than unrestricted LLM execution.
+
+---
+
+## Retrieval-Augmented Generation (RAG)
+
+TechNest AI uses RAG to answer customer questions using uploaded knowledge documents instead of relying entirely on the LLM's general knowledge.
+
+### RAG Pipeline
+
+```mermaid
+flowchart LR
+    A[Policy Documents] --> B[Document Parsing]
+    B --> C[Text Chunking]
+    C --> D[Embedding Generation]
+    D --> E[(pgvector)]
+
+    F[Customer Question] --> G[Query Embedding]
+    G --> H[Similarity Search]
+    E --> H
+    H --> I[Relevant Document Chunks]
+    I --> J[Groq LLM]
+    J --> K[Answer with Sources]
+```
+
+### Knowledge Base
+
+- Return policy.
+- Refund policy.
+- Shipping policy.
+- Customer support FAQ.
+- Product and store-related documents.
+
+### Retrieval Configuration
+
+| Component           | Technology                            |
+| ------------------- | ------------------------------------- |
+| Embedding Library   | FastEmbed                             |
+| Embedding Model     | BAAI/bge-small-en-v1.5                |
+| Vector Dimensions   | 384                                   |
+| Vector Database     | PostgreSQL + pgvector                 |
+| Similarity Search   | Cosine Similarity                     |
+| Indexing            | HNSW                                  |
+| Response Generation | Groq LLM                              |
+| Fallback            | Extractive responses and built-in FAQ |
+
+The system supports document ingestion, semantic retrieval, source references, and fallback responses when relevant policy information cannot be found.
+
+---
+
+## Conversation Memory
+
+Redis is used to maintain short-term conversational context.
+
+Supported context includes:
+
+- Previously discussed products.
+- Product category and brand.
+- Price preferences.
+- Recent product recommendations.
+- Previously discussed order IDs.
+- Product availability follow-ups.
+- Pending action confirmations.
+
+Example:
+
+Customer: Is Nova Pro available?
+
+AI: Nova Pro is currently available.
+
+Customer: Is it in stock?
+
+AI: Retrieves availability using the previously discussed product context.
+
+Advanced multi-turn preference collection and topic-change handling remain areas for further improvement.
+
+---
+
+## Key Application Features
+
+### Customer Storefront
+
+- Customer registration and login.
+- Electronics product catalog.
+- Product search and filtering.
+- Product details and specifications.
+- Shopping cart.
+- Checkout and shipping address collection.
+- Razorpay test-mode payments.
+- Cash on Delivery.
+- Order history and tracking.
+- Cancellation and return assistance.
+- Conversational AI shopping assistant.
+
+### Admin Dashboard
+
+- Dashboard overview.
+- Product management.
+- Inventory management.
+- Customer management.
+- Order management.
+- Support ticket management.
+- Return and refund workflows.
+- Knowledge document management.
+- AI agent execution monitoring.
+
+---
+
+## Technology Stack
+
+| Layer                   | Technologies                      |
+| ----------------------- | --------------------------------- |
+| Programming             | Python, JavaScript, SQL           |
+| Frontend                | React.js, Vite, HTML, CSS         |
+| Backend                 | FastAPI, REST APIs                |
+| ORM                     | SQLAlchemy                        |
+| Database                | PostgreSQL                        |
+| Database Migrations     | Alembic                           |
+| Cache and Memory        | Redis                             |
+| Artificial Intelligence | Generative AI, Agentic AI         |
+| LLM Integration         | Groq API                          |
+| Agent Architecture      | Custom Multi-Agent Orchestration  |
+| Intent Classification   | Rule-Based and LLM-Assisted       |
+| Knowledge Retrieval     | RAG                               |
+| Vector Database         | pgvector                          |
+| Embeddings              | FastEmbed, BAAI/bge-small-en-v1.5 |
+| Authentication          | JWT, Role-Based Access Control    |
+| Payments                | Razorpay Test Mode, COD           |
+| Testing                 | pytest, Postman                   |
+| Containerization        | Docker                            |
+| Version Control         | Git, GitHub                       |
+| CI/CD                   | GitHub Actions                    |
+| Backend Deployment      | Render                            |
+| Frontend Deployment     | Vercel                            |
+
+---
+
+## Application Screenshots
+
+Explore the TechNest AI interface and its intelligent
+e-commerce capabilities through actual application screenshots.
+
+### 1. TechNest AI — Homepage
+
+A modern AI-powered shopping platform featuring intelligent
+product discovery, inventory checks, order tracking,
+and customer assistance.
+
+![TechNest AI Homepage](screenshots/homepage.png)
+
+---
+
+### 2. Intelligent Product Recommendations
+
+The Product Agent recommends products based on customer
+requirements, budget, technical specifications, ratings,
+and product availability.
+
+**Example Query:** Recommend the best laptop for programming
+under ₹50,000.
+
+![Product Agent](screenshots/product-agent.png)
+
+---
+
+### 3. Intelligent Brand Validation
+
+The assistant validates requested brands against the
+available product catalog and avoids recommending
+unavailable products.
+
+**Example Query:** I want to buy an Apple MacBook under ₹60,000.
+![Brand Validation](screenshots/brand-validation.webp)
+
+---
+
+### 4. Inventory Agent
+
+The Inventory Agent retrieves product pricing, stock status,
+and available quantities from the application database.
+
+**Example Query:** Is Nova Pro available in stock?
+
+![Inventory Agent](screenshots/inventory-agent.webp)
+
+---
+
+### 5. Payment Agent
+
+The Payment Agent provides access to recorded payment
+information, payment methods, and transaction status
+for authenticated customers.
+
+**Example Query:** What is the payment status of my latest order?
+
+![Payment Agent](screenshots/payment-agent.png)
+
+---
+
+### 6. E-Commerce Product Catalog
+
+A category-based shopping interface featuring smartphones,
+laptops, tablets, audio devices, wearables, and accessories.
+
+![Product Catalog](screenshots/product-catalog.webp)
+
+---
+
+---
+
+### 7. Admin Dashboard — Centralized Operations Management
+
+TechNest AI provides a centralized admin dashboard
+for managing e-commerce operations through a secure,
+role-based administration interface.
+
+**Key Capabilities:**
+
+- Dashboard analytics and business overview.
+- Product and inventory management.
+- Customer order management and status updates.
+- Customer support and ticket management.
+- RAG knowledge base and document management.
+- Secure role-based access control.
+
+![TechNest AI Admin Dashboard](screenshots/admin-dashboard.webp)
+
+---
+
+## Live Project
+
+| Resource          | Link                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| Live Application  | [Explore TechNest AI](https://technest-ai-taupe.vercel.app/)                         |
+| API Documentation | [FastAPI Swagger UI](https://technest-backend-8jnn.onrender.com/docs)                |
+| Source Code       | [GitHub Repository](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent) |
+
+> TechNest AI is a portfolio demonstration featuring
+> demo product data and test-mode payment integration.
+
+## Example AI Conversations
+
+| Customer Query                 | Expected AI Behavior                                       |
+| ------------------------------ | ---------------------------------------------------------- |
+| Show me the cheapest laptop    | Price-based product ranking                                |
+| Best laptop for programming    | Specification-based recommendation                         |
+| Laptop with 16 GB RAM          | Structured specification filtering                         |
+| Apple laptop purchase          | Polite unavailable-brand response when Apple is not listed |
+| Is Nova Pro available?         | Database-backed stock information                          |
+| Is it in stock?                | Context-aware inventory lookup                             |
+| Which one should I buy?        | Product selection guidance                                 |
+| Where is my order?             | Latest customer order tracking                             |
+| Show my recent orders          | Customer order history                                     |
+| What is your return policy?    | RAG answer with source references                          |
+| What if my product is damaged? | Informational support guidance                             |
+| My product is damaged          | Complaint registration workflow                            |
+| How can I cancel my order?     | Cancellation policy guidance                               |
+| Cancel order #57               | Eligibility validation and confirmation                    |
+| Show my support tickets        | Customer-specific support tickets                          |
+| What is my payment status?     | Recorded payment information                               |
+| Refund status for order #53    | Recorded refund status                                     |
+| What is my return status?      | Return ticket status                                       |
+
+Example order IDs are illustrative and depend on the authenticated customer's data.
+
+---
+
+## Security and Reliability
+
+The application incorporates security controls for customer data and sensitive business operations.
+
+- JWT-based authentication.
+- Password hashing.
+- Role-based authorization.
+- Customer ownership validation.
+- Protected administrative routes.
+- Input and schema validation.
+- API rate limiting.
+- Sensitive request detection.
+- Confirmation for supported order actions.
+- Payment signature verification.
+- Payment idempotency handling.
+- Transactional order and inventory updates.
+- Payment and cancellation guards.
+- Read-only financial AI agent.
+- Agent execution timeout handling.
+- Structured agent execution logs.
+- Environment-based secret configuration.
+
+These controls demonstrate practical security design but do not constitute a comprehensive production security audit.
+
+---
+
+## Project Structure
+
+```text
+AI-E-Commerce-Operations-Agent/
+│
+├── backend/
+│   ├── app/
+│   │   ├── agents/
+│   │   │   ├── orchestrator.py
+│   │   │   ├── product_agent.py
+│   │   │   ├── inventory_agent.py
+│   │   │   ├── order_agent.py
+│   │   │   ├── support_agent.py
+│   │   │   └── payment_agent.py
+│   │   ├── api/
+│   │   ├── models/
+│   │   ├── repositories/
+│   │   ├── schemas/
+│   │   ├── services/
+│   │   └── utils/
+│   ├── alembic/
+│   ├── tests/
+│   ├── main.py
+│   ├── requirements.txt
+│   └── .env.example
+│
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── context/
+│   │   ├── hooks/
+│   │   ├── layouts/
+│   │   ├── pages/
+│   │   ├── services/
+│   │   └── utils/
+│   └── package.json
+│
+├── docs/
+├── .github/
+│   └── workflows/
+├── .gitignore
+└── README.md
+```
+
+---
+
+## Local Installation
+
+### Prerequisites
+
+- Python 3.13
+- Node.js 22
+- Git
+- PostgreSQL with pgvector
+- Redis
+- Groq API key for LLM features
+- Razorpay test credentials for online checkout
+
+### 1. Clone Repository
+
+```powershell
+git clone https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent.git
+
+cd AI-E-Commerce-Operations-Agent
+```
+
+### 2. Create Virtual Environment
+
+```powershell
+python -m venv venv
+
+.\venv\Scripts\Activate.ps1
+```
+
+### 3. Install Backend Dependencies
+
+```powershell
+cd backend
+
+python -m pip install -r requirements.txt
+```
+
+### 4. Configure Environment Variables
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Configure the environment file with your own credentials.
+
+Important configuration variables include:
+
+```env
+DATABASE_URL=your_database_url
+REDIS_URL=redis://localhost:6379/0
+SECRET_KEY=your_secure_random_secret
+GROQ_API_KEY=your_groq_api_key
+
+RAZORPAY_ENABLED=false
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+RAZORPAY_WEBHOOK_SECRET=
+```
+
+Refer to `.env.example` for the complete configuration.
+
+Never commit actual API keys, database passwords or secret credentials.
+
+### 5. Run Database Migrations
+
+Start PostgreSQL and Redis before running migrations.
+
+```powershell
+alembic upgrade head
+```
+
+### 6. Start Backend
+
+```powershell
+python -m uvicorn main:app --reload
+```
+
+Backend:
+
+http://127.0.0.1:8000
+
+Swagger API Documentation:
+
+http://127.0.0.1:8000/docs
+
+### 7. Start Frontend
+
+Open another terminal from the repository root.
+
+```powershell
+cd frontend
+
+npm ci
+
+$env:VITE_API_URL = "http://127.0.0.1:8000"
+
+npm run dev
+```
+
+Frontend:
+
+http://localhost:5173
+
+Refer to the deployment documentation for administrator creation, demo catalog seeding, product indexing and knowledge document ingestion.
+
+---
+
+## Testing and Quality Assurance
+
+### Reported Development Test Results
+
+```text
+288 passed, 1 warning in 8.43s
+```
+
+The reported warning was an OpenTelemetry dependency deprecation warning.
+
+### Testing Areas
+
+- AI agent execution.
+- Intent classification.
+- Product recommendations.
+- Product specification filtering.
+- Product matching.
+- Brand validation.
+- Conversation context.
+- Order status transitions.
+- Customer permissions.
+- Document parsing.
+- Support intent classification.
+- Payment-related workflows.
+- Input validation.
+
+### Run Backend Tests
+
+```powershell
+cd backend
+
+python -m pytest -v
+```
+
+### Run Dependency Checks
+
+```powershell
+python -m pip check
+```
+
+### Build Frontend
+
+```powershell
+cd frontend
+
+npm ci
+
+npm run build
+```
+
+The 288 passing tests represent a reported development milestone. Subsequent changes require a fresh regression test run.
+
+---
+
+## Deployment and CI/CD
+
+```mermaid
+flowchart LR
+    A[Local Development] --> B[GitHub Repository]
+    B --> C[GitHub Actions]
+    C --> D[Backend Tests]
+    C --> E[Frontend Build]
+    D --> F[Render Backend]
+    E --> G[Vercel Frontend]
+    F --> H[(PostgreSQL)]
+    F --> I[(Redis)]
+    G --> J[Live Application]
+    F --> J
+```
+
+| Service                | Platform       |
+| ---------------------- | -------------- |
+| Frontend Hosting       | Vercel         |
+| Backend Hosting        | Render         |
+| Database               | PostgreSQL     |
+| Conversation State     | Redis          |
+| Source Control         | GitHub         |
+| Continuous Integration | GitHub Actions |
+
+The project has previously been deployed to Render and Vercel.
+
+The latest release should be verified by matching the GitHub commit with both deployment versions and completing live application smoke tests.
+
+---
+
+## Technical Challenges and Solutions
+
+| Challenge                             | Implemented Approach                              |
+| ------------------------------------- | ------------------------------------------------- |
+| Understanding customer requests       | Rule-based and LLM-assisted intent classification |
+| Managing multiple AI responsibilities | Specialized agents and central orchestration      |
+| Incorrect product recommendations     | Brand validation and structured catalog filtering |
+| AI-generated policy inaccuracies      | RAG with retrieved document sources               |
+| Maintaining conversational context    | Redis-based session state                         |
+| Duplicate payment requests            | Idempotency handling                              |
+| Unauthorized customer data access     | Ownership validation and role-based permissions   |
+| Sensitive AI operations               | Business-rule validation and action confirmation  |
+| Agent execution failures              | Timeout handling and execution monitoring         |
+| Robotic customer responses            | Customer-friendly response formatting             |
+| Deployment consistency                | GitHub Actions and database migrations            |
+
+---
+
+## Known Limitations and Future Improvements
+
+TechNest AI is designed as an AI Engineering portfolio demonstration rather than a commercial production platform.
+
+Current limitations include:
+
+- Razorpay integration operates in test mode.
+- Payment and refund responses reflect recorded database information rather than live gateway reconciliation.
+- Some legacy or chatbot-created orders may not have associated payment records.
+- Advanced multi-turn conversation memory requires further validation.
+- Rule-based intent classification may require clarification for ambiguous requests.
+- RAG accuracy depends on document quality and retrieval relevance.
+- Policy document statements do not guarantee that every policy is enforced by backend business rules.
+- Shipping charges, delivery serviceability, return windows and pickup scheduling require further implementation or verification.
+- Free-tier hosting may introduce cold starts and resource limitations.
+- Comprehensive production security, load testing and operational resilience require further work.
+
+---
+
+## Documentation
+
+Detailed technical documentation is available in the `docs` directory.
+
+| Document                                     | Description                                |
+| -------------------------------------------- | ------------------------------------------ |
+| [Architecture](docs/ARCHITECTURE.md)         | System design and component interactions   |
+| [AI Agents](docs/AI_AGENTS.md)               | Agent orchestration and RAG architecture   |
+| [API and Database](docs/API_AND_DATABASE.md) | REST APIs and database design              |
+| [Deployment](docs/DEPLOYMENT.md)             | Installation and deployment instructions   |
+| [Security](docs/SECURITY.md)                 | Security controls and limitations          |
+| [Testing](docs/TESTING.md)                   | Automated testing and release verification |
+
+---
+
+## Skills Demonstrated
+
+### Artificial Intelligence
+
+- Generative AI
+- Agentic AI
+- Multi-Agent Systems
+- Large Language Model Integration
+- Retrieval-Augmented Generation
+- Prompt Engineering
+- Semantic Search
+- Vector Embeddings
+- Intent Classification
+- Conversation Context Management
+
+### Software Engineering
+
+- Python Backend Development
+- REST API Design
+- Database Design
+- Full-Stack Development
+- Authentication and Authorization
+- Transaction Management
+- Automated Testing
+- Error Handling and Debugging
+
+### DevOps and Deployment
+
+- Git and GitHub
+- Docker
+- GitHub Actions
+- CI/CD
+- Database Migrations
+- Cloud Deployment
+- Application Monitoring
+
+---
+
+## About the Developer
+
+### Pratik Anil Takale
+
+AI Engineer | Generative AI | Agentic AI | Python Developer
+
+BBA (Computer Applications) graduate with six months of AI Engineering internship experience.
+
+Passionate about developing intelligent AI-powered applications, integrating Large Language Models, building multi-agent systems and automating business workflows.
+
+### Connect with Me
+
+- GitHub: https://github.com/pratik-takale
+- LinkedIn: https://www.linkedin.com/in/pratik-takale-014071319/
+
+---
+
+## Acknowledgement
+
+Developed as part of my AI Engineering internship at Code Spyder Pvt. Ltd.
+
+This project represents practical learning and hands-on implementation of artificial intelligence, software engineering, database management, API development and cloud deployment.
+
+---
+
+If you find this project interesting, consider giving the repository a star.
+
+**Built by Pratik Anil Takale**
+
