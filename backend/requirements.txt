@@ -14,6 +14,8 @@ fastembed>=0.3
 groq
 boto3
 razorpay==2.0.1
-
+langgraph==1.3.6
+langgraph-checkpoint-postgres==3.3.0
+psycopg[binary]==3.3.10
 # Only if EMBEDDING_PROVIDER=openai:
 # openai

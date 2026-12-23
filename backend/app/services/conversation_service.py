@@ -119,6 +119,6 @@ def delete_conversation(db: Session, user: User, session_id: str) -> None:
     conversation_repository.delete(db, conversation)
     try:
         session_service.end_session(session_id)
-        pending_action_service.clear(session_id)
+        pending_action_service.clear(session_id, user.id)
     except RedisError:
         logger.warning("Redis unavailable, short-term memory will expire by itself")

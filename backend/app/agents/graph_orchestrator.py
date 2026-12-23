@@ -65,22 +65,61 @@ def security_guard(state: GraphState, config: RunnableConfig):
             reply=SECURITY_REPLY, intents=["unknown"], agent_used="orchestrator")}
     return {}
 
-
 def check_pending(state: GraphState, config: RunnableConfig):
     _, user, session_id, _ = _deps(config)
-    pending = pending_action_service.peek(session_id, user.id)
-    answer = detect_confirmation(state["text"], has_pending=pending is not None)
+
+    pending = pending_action_service.peek(
+        session_id,
+        user.id,
+    )
+
+    answer = detect_confirmation(
+        state["text"],
+        has_pending=pending is not None,
+    )
 
     if answer == "confirm":
-        return {"result": legacy._handle_confirm(user, session_id)}
-    if answer == "decline":
-        if pending is not None:
-            pending_action_service.clear(session_id)
-            return {"result": legacy._simple(
-                Intent.DECLINE, "Okay, I cancelled that request. Nothing was changed.")}
-        return {"result": legacy._simple(
-            Intent.DECLINE, "Okay. Let me know if you need anything else.")}
-    return {"pending": pending}
+        return {
+            "result": legacy._handle_confirm(
+                user,
+                session_id,
+                expected_action_id=(
+                    pending.get("action_id")
+                    if pending
+                    else None
+                ),
+            )
+        }
+
+    if answer != "decline":
+        return {"pending": pending}
+
+    if pending is None:
+        return {
+            "result": legacy._simple(
+                Intent.DECLINE,
+                "Okay. Let me know if you need anything else.",
+            )
+        }
+
+    declined = pending_action_service.decline(
+        session_id,
+        user.id,
+        pending.get("action_id"),
+    )
+
+    message = (
+        "Okay, I cancelled that request. Nothing was changed."
+        if declined
+        else legacy.NOTHING_TO_CONFIRM
+    )
+
+    return {
+        "result": legacy._simple(
+            Intent.DECLINE,
+            message,
+        )
+    }
 
 
 def social(state: GraphState, config: RunnableConfig):
@@ -119,7 +158,7 @@ SHOPPING_INTENTS = {
 
 def brand_guard(state: GraphState, config: RunnableConfig):
     """A brand that is not in the catalog gets a polite reply before any agent runs."""
-    _, _, session_id, _ = _deps(config)
+    _, user, session_id, _ = _deps(config)
     plan, parsed, brands = state["plan"], state["parsed"], state["brands"]
     entities, pending = state["entities"], state.get("pending")
 
@@ -130,7 +169,7 @@ def brand_guard(state: GraphState, config: RunnableConfig):
         missing = unavailable_brand(parsed.text, brands)
         if missing:
             if pending is not None:
-                pending_action_service.clear(session_id)
+                pending_action_service.clear(session_id, user.id)
             session_service.set_context(
                 session_id,
                 last_product_id="",
@@ -204,7 +243,7 @@ ORDER_FOLLOWUPS = (
 
 def order_context(state: GraphState, config: RunnableConfig):
     """Pick an order from the list we showed, or answer follow-ups about the last order."""
-    _, _, session_id, _ = _deps(config)
+    _, user, session_id, _ = _deps(config)
     if state.get("pending") is not None:
         return {}
 
@@ -333,7 +372,7 @@ def llm_fallback(state: GraphState, config: RunnableConfig):
 
 def payment_memory(state: GraphState, config: RunnableConfig):
     """'What about its refund?' reuses the last order id."""
-    _, _, session_id, _ = _deps(config)
+    _, user, session_id, _ = _deps(config)
     plan, entities = state["plan"], state["entities"]
     if (
         state.get("pending") is None
@@ -364,7 +403,7 @@ def execute(state: GraphState, config: RunnableConfig):
     plan, entities, parsed = state["plan"], state["entities"], state["parsed"]
 
     if state.get("pending") is not None:
-        pending_action_service.clear(session_id)   # a new request replaces the old one
+        pending_action_service.clear(session_id, user.id)   # a new request replaces the old one
 
     results: list = []
     new_pending: dict | None = None

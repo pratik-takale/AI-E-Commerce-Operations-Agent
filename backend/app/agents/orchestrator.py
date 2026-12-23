@@ -298,20 +298,64 @@ def _remember_products(session_id: str, results: list[AgentResult]) -> None:
             )
 
 # ---------- Confirmation ----------
+def _handle_confirm(
+    user: User,
+    session_id: str,
+    expected_action_id: str | None = None,
+) -> OrchestratorResult:
 
-def _handle_confirm(user: User, session_id: str) -> OrchestratorResult:
-    action = pending_action_service.consume(session_id, user.id)   # atomic: runs at most once
-    if action is None:
-        return _simple(Intent.CONFIRM, NOTHING_TO_CONFIRM)
     if not is_allowed(user.role, Intent.CONFIRM):
-        return _simple(Intent.CONFIRM, CUSTOMER_ONLY_REPLY)
+        return _simple(
+            Intent.CONFIRM,
+            CUSTOMER_ONLY_REPLY,
+        )
 
-    agent_name = "order" if action.get("type") == "create_order" else "support"
-    result = _run_step(user, session_id, agent_name, Intent.CONFIRM, "confirm", Entities(), pending=action)
+    if not expected_action_id:
+        return _simple(
+            Intent.CONFIRM,
+            NOTHING_TO_CONFIRM,
+        )
+
+    action = pending_action_service.consume(
+        session_id,
+        user.id,
+        expected_action_id=expected_action_id,
+    )
+
+    if action is None:
+        return _simple(
+            Intent.CONFIRM,
+            NOTHING_TO_CONFIRM,
+        )
+
+    agent_name = (
+        "order"
+        if action.get("type") == "create_order"
+        else "support"
+    )
+
+    result = _run_step(
+        user,
+        session_id,
+        agent_name,
+        Intent.CONFIRM,
+        "confirm",
+        Entities(),
+        pending=action,
+    )
 
     requires_confirmation = False
-    if result.pending_action:   # for example: the price changed, ask again
-        pending_action_service.save(session_id, user.id, {**result.pending_action, "summary": result.message})
+
+    if result.pending_action:
+        pending_action_service.save(
+            session_id,
+            user.id,
+            {
+                **result.pending_action,
+                "summary": result.message,
+            },
+        )
+
         requires_confirmation = True
 
     return OrchestratorResult(
@@ -359,19 +403,49 @@ def legacy_handle_message(
         user.id,
     )
 
+    answer = detect_confirmation(
+        text,
+        has_pending=pending is not None,
+    )
 
-    # Step 1: short answers to a pending confirmation
-    answer = detect_confirmation(text, has_pending=pending is not None)
+    # Handle confirmation
     if answer == "confirm":
-        return _handle_confirm(user, session_id)
+        return _handle_confirm(
+            user,
+            session_id,
+            expected_action_id=(
+             pending.get("action_id")
+            if pending
+             else None
+            ),
+        )
+
+    # Handle decline
     if answer == "decline":
-        if pending is not None:
-            pending_action_service.clear(session_id)
-            return _simple(Intent.DECLINE, "Okay, I cancelled that request. Nothing was changed.")
-        return _simple(Intent.DECLINE, "Okay. Let me know if you need anything else.")
-        # Handle standalone greetings and casual conversation
+        if pending is None:
+            return _simple(
+                Intent.DECLINE,
+                "Okay. Let me know if you need anything else.",
+            )
+
+        declined = pending_action_service.decline(
+            session_id,
+            user.id,
+            pending.get("action_id"),
+        )
+
+        message = (
+            "Okay, I cancelled that request. Nothing was changed."
+            if declined
+            else NOTHING_TO_CONFIRM
+        )
+
+        return _simple(Intent.DECLINE, message)
+
+    # Handle greetings
     if pending is None:
         friendly_reply = social_reply(text)
+
         if friendly_reply is not None:
             return OrchestratorResult(
                 reply=friendly_reply,
@@ -379,12 +453,13 @@ def legacy_handle_message(
                 agent_used="orchestrator",
                 requires_confirmation=False,
             )
-    # Step 2: understand the message (intents and entities)
-        normalized_query = normalize_shopping_query(text)
 
-        parsed = parse_message(
-            normalized_query,
-            settings.MAX_PLAN_STEPS,
+    # Understand the message
+    normalized_query = normalize_shopping_query(text)
+
+    parsed = parse_message(
+        normalized_query,
+        settings.MAX_PLAN_STEPS,
     )
     entities = Entities(
         order_id=parsed.order_id,
@@ -436,7 +511,8 @@ def legacy_handle_message(
 
             if pending is not None:
                 pending_action_service.clear(
-                    session_id
+                    session_id,
+                    user.id
                 )
 
             session_service.set_context(
@@ -835,7 +911,7 @@ def legacy_handle_message(
         return _simple(Intent.UNKNOWN, reply)
 
     if pending is not None:
-        pending_action_service.clear(session_id)   # a new request replaces the old one
+        pending_action_service.clear(session_id, user.id)# a new request replaces the old one
 
     # Steps 3-6: authorize, execute, validate, one step at a time
     results: list[AgentResult] = []
