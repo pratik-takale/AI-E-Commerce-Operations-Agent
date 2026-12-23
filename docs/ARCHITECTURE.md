@@ -25,3 +25,14 @@ Order creation validates products, locks inventory, calculates prices on the ser
 - Agents delegate business mutations to services rather than inventing transaction outcomes.
 - Explicit customer confirmation is required for chat order creation; payment and refund actions are not delegated to an autonomous LLM.
 - Custom Python orchestration is documented here; use of LangGraph as an executing workflow engine is not established.
+
+## Orchestrator graph (LangGraph)
+
+The chat pipeline can run as a LangGraph state machine (`ORCHESTRATOR_ENGINE=langgraph`).
+The default engine is still the original orchestrator. Both share the same agents,
+services and result types. Nodes are deterministic; the LLM is used only inside the
+`llm_fallback` node and can select read-only intents only.
+
+```mermaid
+<paste the contents of docs/ORCHESTRATOR_GRAPH.mmd here>
+```
