@@ -8,7 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Payment, User,Order,MyOrderPaymentOut
+from app.models import Payment, User, Order
+from app.schemas.payment import MyOrderPaymentOut
 
 from app.repositories import (
     payment_repository,
