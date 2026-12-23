@@ -25,7 +25,20 @@ def test_dispatcher_uses_legacy_by_default(monkeypatch):
 
 def test_graph_contains_expected_nodes():
     nodes = set(graph_orchestrator._graph.get_graph().nodes)
-    expected = {"security_guard", "check_pending", "social", "understand", "brand_guard", "guidance"}
+    expected ={
+    "security_guard",
+    "check_pending",
+    "social",
+    "understand",
+    "brand_guard",
+    "guidance",
+    "order_context",
+    "product_flow",
+    "llm_fallback",
+    "payment_memory",
+    "unknown_reply",
+    "execute",
+    }
     assert expected <= nodes
 
 

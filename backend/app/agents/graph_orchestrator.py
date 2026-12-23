@@ -1,34 +1,44 @@
 """LangGraph version of the orchestrator pipeline (strangler migration)."""
+import re
 from typing import TypedDict
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.agents import orchestrator as legacy
-from app.agents.base import Entities
+from app.agents.base import AgentStatus, Entities
 from app.config import settings
 from app.repositories import product_repository
 from app.services import (
     customer_response_service,
+    intent_llm_service,
     pending_action_service,
+    product_context,
+    product_resolver,
     session_service,
 )
 from app.utils.brand_guard import find_requested_brand, unavailable_brand
 from app.utils.customer_intent import detect_customer_intent
 from app.utils.intent_rules import (
+    AGENT_FOR_INTENT,
+    PRODUCT_INTENTS,
+    SENSITIVE_INTENTS,
     Intent,
     ParsedMessage,
     PlannedStep,
     detect_confirmation,
+    is_allowed,
     parse_message,
     social_reply,
 )
 from app.utils.query_normalizer import normalize_shopping_query
+from app.utils.recommendation_rules import extract_recommendation
+from app.utils.search_scope import is_catalog_ranking, is_previous_list_selection
 from app.utils.security_rules import (
     SECURITY_REPLY,
     is_sensitive_information_request,
 )
-from app.utils.semantic_query import find_brand
+from app.utils.semantic_query import descriptive_terms, find_brand
 
 
 class GraphState(TypedDict, total=False):
@@ -46,7 +56,9 @@ def _deps(config: RunnableConfig):
     return c["db"], c["user"], c["session_id"], c["history"]
 
 
-# ---------- Nodes ----------
+# =====================================================================
+# Nodes
+# =====================================================================
 def security_guard(state: GraphState, config: RunnableConfig):
     if is_sensitive_information_request(state["text"]):
         return {"result": legacy.OrchestratorResult(
@@ -173,14 +185,256 @@ def guidance(state: GraphState, config: RunnableConfig):
     return {"result": legacy._simple(Intent.PRODUCT_SEARCH, reply)}
 
 
-def core(state: GraphState, config: RunnableConfig):
-    """Everything not migrated yet: still the legacy code."""
-    db, user, session_id, history = _deps(config)
-    return {"result": legacy.legacy_handle_message(
-        db, user, session_id, state["text"], history)}
+ORDER_FOLLOWUPS = (
+    "what is its status",
+    "what is its total amount",
+    "what is the total amount",
+    "when did i place it",
+    "which product did i order",
+    "what did i order",
+    "what are the items",
+    "where is it",
+    "has it been shipped",
+    "has it been delivered",
+    "when will it arrive",
+    "show its details",
+    "tell me more about this order",
+)
 
 
-# ---------- Graph ----------
+def order_context(state: GraphState, config: RunnableConfig):
+    """Pick an order from the list we showed, or answer follow-ups about the last order."""
+    _, _, session_id, _ = _deps(config)
+    if state.get("pending") is not None:
+        return {}
+
+    text, entities, plan = state["text"], state["entities"], state["plan"]
+
+    awaiting = session_service.get_context_value(session_id, "awaiting_order_id")
+    selected = re.fullmatch(r"#?([0-9]{1,9})", text.strip())
+
+    if not plan and selected and awaiting == "true":
+        requested_id = int(selected.group(1))
+        raw_ids = session_service.get_context_value(session_id, "last_order_ids") or ""
+        recent_ids = {int(v) for v in raw_ids.split(",") if v.isdigit()}
+        if requested_id in recent_ids:
+            entities.order_id = requested_id
+            plan = [PlannedStep(Intent.ORDER_TRACK, text)]
+        else:
+            return {"result": legacy._simple(
+                Intent.ORDER_TRACK,
+                "Please enter an order ID from the recent orders shown above, "
+                "or use 'track order #ID'.",
+            )}
+    elif awaiting == "true" and not selected:
+        session_service.set_context(session_id, awaiting_order_id="false")
+
+    last_order_id = session_service.get_context_value(session_id, "last_order_id")
+    normalized = " ".join(text.lower().strip().rstrip("?.!").split())
+
+    if (
+        last_order_id and last_order_id.isdigit()
+        and entities.order_id is None
+        and normalized in ORDER_FOLLOWUPS
+    ):
+        entities.order_id = int(last_order_id)
+        entities.products = []
+        plan = [PlannedStep(Intent.ORDER_TRACK, text)]
+    elif plan and any(
+        s.intent not in legacy.PAYMENT_INTENTS | {Intent.ORDER_TRACK} for s in plan
+    ):
+        session_service.set_context(session_id, last_order_id="")
+
+    return {"plan": plan, "entities": entities}
+
+
+def product_flow(state: GraphState, config: RunnableConfig):
+    """Context expansion, recommendation routing and product resolution."""
+    db, _, session_id, _ = _deps(config)
+    text, parsed, brands = state["text"], state["parsed"], state["brands"]
+    entities, plan, pending = state["entities"], state["plan"], state.get("pending")
+
+    def only_search(p):
+        return bool(p) and all(s.intent == Intent.PRODUCT_SEARCH for s in p)
+
+    if pending is None and (not plan or only_search(plan)):
+        expanded = product_context.apply_context(session_id, parsed.text, entities)
+        if expanded:
+            plan = [PlannedStep(Intent.PRODUCT_SEARCH, expanded)]
+
+    recommendation_text = plan[0].text if only_search(plan) else parsed.text
+    preferences = extract_recommendation(recommendation_text)
+    product_search_only = only_search(plan)
+    global_ranking = product_search_only and is_catalog_ranking(recommendation_text)
+
+    if global_ranking and not entities.category and not entities.brand and not preferences.use_case:
+        previous_category = session_service.get_context_value(session_id, "last_product_category")
+        if previous_category:
+            entities.category = previous_category
+
+    recommendation_requested = (
+        preferences.mode != "default"
+        or preferences.use_case is not None
+        or preferences.in_stock
+        or preferences.min_rating is not None
+        or preferences.limit != 5
+    )
+    catalog_recommendation = (
+        product_search_only
+        and recommendation_requested
+        and not is_previous_list_selection(recommendation_text)
+        and bool(entities.category or entities.brand or preferences.use_case)
+    )
+
+    if catalog_recommendation or global_ranking:
+        matches = [] if entities.context_note else product_resolver.resolve_products(db, parsed.text)
+        entities.products = [p for p in matches if p.get("exact", False)]
+        entities.product_from_context = False
+    elif not plan or any(s.intent in PRODUCT_INTENTS for s in plan):
+        legacy._resolve_products(db, session_id, parsed.text, entities, plan)
+
+    # Prefer explicit product matches and valid conversation context
+    if not plan and entities.products:
+        exact = [p for p in entities.products if p.get("exact", False)]
+        if exact or entities.context_note or entities.product_from_context:
+            if exact:
+                entities.products = exact
+            plan = [PlannedStep(Intent.PRODUCT_SEARCH, text)]
+        elif pending is None:
+            if descriptive_terms(parsed.text, brands):
+                entities.products = []
+            else:
+                plan = [PlannedStep(Intent.PRODUCT_SEARCH, text)]
+
+    # Plain category, brand and budget searches use database filters
+    if (
+        plan
+        and only_search(plan)
+        and not entities.context_note
+        and not entities.product_from_context
+        and not any(p.get("exact", False) for p in entities.products)
+        and not descriptive_terms(parsed.text, brands)
+    ):
+        entities.products = []
+
+    return {"plan": plan, "entities": entities}
+
+
+def llm_fallback(state: GraphState, config: RunnableConfig):
+    """Only when rules found nothing. The LLM can choose read-only intents only."""
+    db, user, _, history = _deps(config)
+    if state["plan"] or state.get("pending") is not None or not intent_llm_service.is_enabled():
+        return {}
+    plan = legacy._llm_plan(
+        db, user, state["text"], history or [], state["entities"], state["brands"]
+    )
+    return {"plan": plan, "entities": state["entities"]}
+
+
+def payment_memory(state: GraphState, config: RunnableConfig):
+    """'What about its refund?' reuses the last order id."""
+    _, _, session_id, _ = _deps(config)
+    plan, entities = state["plan"], state["entities"]
+    if (
+        state.get("pending") is None
+        and plan
+        and all(s.intent in legacy.PAYMENT_INTENTS for s in plan)
+        and entities.order_id is None
+    ):
+        last_order_id = session_service.get_context_value(session_id, "last_order_id")
+        if last_order_id and last_order_id.isdigit():
+            entities.order_id = int(last_order_id)
+    return {"entities": entities}
+
+
+def unknown_reply(state: GraphState, config: RunnableConfig):
+    pending = state.get("pending")
+    reply = legacy.UNKNOWN_REPLY
+    if pending is not None:
+        reply = (
+            f"I am still waiting for your answer: {pending.get('summary', 'a pending request')} "
+            "Reply 'confirm' or 'no'."
+        )
+    return {"result": legacy._simple(Intent.UNKNOWN, reply)}
+
+
+def execute(state: GraphState, config: RunnableConfig):
+    """Authorize, run each step (thread + timeout), validate, combine the replies."""
+    _, user, session_id, _ = _deps(config)
+    plan, entities, parsed = state["plan"], state["entities"], state["parsed"]
+
+    if state.get("pending") is not None:
+        pending_action_service.clear(session_id)   # a new request replaces the old one
+
+    results: list = []
+    new_pending: dict | None = None
+    blocked = False
+
+    for step in plan:
+        agent_name = AGENT_FOR_INTENT[step.intent]
+
+        if not is_allowed(user.role, step.intent):
+            result = legacy._failed(
+                agent_name, step.intent, AgentStatus.REJECTED,
+                legacy.CUSTOMER_ONLY_REPLY, "permission_denied",
+            )
+        elif blocked and step.intent in SENSITIVE_INTENTS:
+            result = legacy._failed(
+                agent_name, step.intent, AgentStatus.SKIPPED,
+                "I skipped this step because an earlier step did not succeed.",
+            )
+        else:
+            result = legacy._run_step(user, session_id, agent_name, step.intent, step.text, entities)
+
+        if result.pending_action:
+            if new_pending is None:
+                new_pending = {**result.pending_action, "summary": result.message}
+            else:
+                result = legacy._failed(
+                    agent_name, step.intent, AgentStatus.SKIPPED,
+                    "I can wait for only one confirmation at a time. "
+                    "Please ask for this separately.",
+                )
+
+        if result.status in (
+            AgentStatus.ERROR, AgentStatus.TIMEOUT, AgentStatus.REJECTED, AgentStatus.NEEDS_INFO
+        ):
+            blocked = True
+
+        if (
+            result.agent == "product"
+            and step.intent == Intent.PRODUCT_SEARCH
+            and result.status == AgentStatus.SUCCESS
+        ):
+            product_context.remember_search(
+                session_id, entities, step.text, result.data.get("items") or []
+            )
+
+        results.append(result)
+
+    legacy._remember_products(session_id, results)
+    if new_pending is not None:
+        pending_action_service.save(session_id, user.id, new_pending)
+
+    notes = []
+    if parsed.truncated:
+        notes.append(
+            f"I can handle up to {settings.MAX_PLAN_STEPS} requests in one message, "
+            "so I skipped the rest. Please ask them again."
+        )
+    return {"result": legacy.OrchestratorResult(
+        reply="\n\n".join(r.message for r in results),
+        intents=[step.intent.value for step in plan],
+        agent_used="+".join(dict.fromkeys(r.agent for r in results)),
+        steps=results,
+        requires_confirmation=new_pending is not None,
+        notes=notes,
+    )}
+
+
+# =====================================================================
+# Graph
+# =====================================================================
 def _finish_or(next_node: str):
     """Go to END if a node already produced the final result, else continue."""
     return lambda state: END if state.get("result") else next_node
@@ -188,13 +442,21 @@ def _finish_or(next_node: str):
 
 def build_graph():
     g = StateGraph(GraphState)
-    g.add_node("security_guard", security_guard)
-    g.add_node("check_pending", check_pending)
-    g.add_node("social", social)
-    g.add_node("understand", understand)
-    g.add_node("brand_guard", brand_guard)
-    g.add_node("guidance", guidance)
-    g.add_node("core", core)
+    for name, fn in [
+        ("security_guard", security_guard),
+        ("check_pending", check_pending),
+        ("social", social),
+        ("understand", understand),
+        ("brand_guard", brand_guard),
+        ("guidance", guidance),
+        ("order_context", order_context),
+        ("product_flow", product_flow),
+        ("llm_fallback", llm_fallback),
+        ("payment_memory", payment_memory),
+        ("unknown_reply", unknown_reply),
+        ("execute", execute),
+    ]:
+        g.add_node(name, fn)
 
     g.add_edge(START, "security_guard")
     g.add_conditional_edges("security_guard", _finish_or("check_pending"), ["check_pending", END])
@@ -202,8 +464,17 @@ def build_graph():
     g.add_conditional_edges("social", _finish_or("understand"), ["understand", END])
     g.add_edge("understand", "brand_guard")
     g.add_conditional_edges("brand_guard", _finish_or("guidance"), ["guidance", END])
-    g.add_conditional_edges("guidance", _finish_or("core"), ["core", END])
-    g.add_edge("core", END)
+    g.add_conditional_edges("guidance", _finish_or("order_context"), ["order_context", END])
+    g.add_conditional_edges("order_context", _finish_or("product_flow"), ["product_flow", END])
+    g.add_edge("product_flow", "llm_fallback")
+    g.add_edge("llm_fallback", "payment_memory")
+    g.add_conditional_edges(
+        "payment_memory",
+        lambda s: "execute" if s["plan"] else "unknown_reply",
+        ["execute", "unknown_reply"],
+    )
+    g.add_edge("unknown_reply", END)
+    g.add_edge("execute", END)
     return g.compile()
 
 
