@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     PENDING_ACTION_TTL_SECONDS: int = 300
     MAX_PLAN_STEPS: int = 3
     MAX_CHAT_ORDER_QUANTITY: int = 10
+    ORCHESTRATOR_ENGINE: Literal["legacy", "langgraph"] = "legacy"
 
     # ---------- RAG: embeddings ----------
     RAG_ENABLED: bool = True

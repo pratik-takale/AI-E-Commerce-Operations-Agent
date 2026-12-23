@@ -325,7 +325,7 @@ def _handle_confirm(user: User, session_id: str) -> OrchestratorResult:
 
 # ---------- Main entry point ----------
 
-def handle_message(
+def legacy_handle_message(
     db: Session, user: User, session_id: str, message: str, history: list[dict] | None = None
 ) -> OrchestratorResult:
     """history: the newest earlier messages (already limited by tokens). The rule-based
@@ -899,3 +899,11 @@ def handle_message(
         requires_confirmation=new_pending is not None,
         notes=notes,
     )
+def handle_message(
+    db: Session, user: User, session_id: str, message: str, history: list[dict] | None = None
+) -> OrchestratorResult:
+    """Public entry point. Chooses the engine from settings."""
+    if settings.ORCHESTRATOR_ENGINE == "langgraph":
+        from app.agents import graph_orchestrator   # lazy import avoids a circular import
+        return graph_orchestrator.run(db, user, session_id, message, history or [])
+    return legacy_handle_message(db, user, session_id, message, history)
