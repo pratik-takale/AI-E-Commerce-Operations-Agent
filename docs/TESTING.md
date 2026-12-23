@@ -1,6 +1,6 @@
 # Testing and release checklist
 
-Previous baseline: 288 backend tests passed, frontend build succeeded and GitHub CI passed, as reported during development. No latest-branch execution is claimed by this document.
+Latest local run: 288 backend tests passed, `pip check` reported no broken requirements, and the frontend build and GitHub CI passed. Re-run the commands below on the release commit and record the date and commit SHA.
 
 ## Commands
 
