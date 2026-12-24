@@ -1,0 +1,114 @@
+[
+    {
+        "id": "RAG-001",
+        "question": "How many business days does an approved refund take?",
+        "expected_sources": ["refund_policy.txt"]
+    },
+    {
+        "id": "RAG-002",
+        "question": "How will I receive my refund if I paid cash on delivery?",
+        "expected_sources": ["refund_policy.txt"]
+    },
+    {
+        "id": "RAG-003",
+        "question": "How long does a refund take if I cancel before shipment?",
+        "expected_sources": ["refund_policy.txt"]
+    },
+    {
+        "id": "RAG-004",
+        "question": "When are shipping charges refunded for returned products?",
+        "expected_sources": ["refund_policy.txt"]
+    },
+    {
+        "id": "RAG-005",
+        "question": "How many days after delivery can I return a product?",
+        "expected_sources": ["return_policy.txt"]
+    },
+    {
+        "id": "RAG-006",
+        "question": "Can I return opened software if I change my mind?",
+        "expected_sources": ["return_policy.txt"]
+    },
+    {
+        "id": "RAG-007",
+        "question": "Within how many hours should I report a damaged product?",
+        "expected_sources": ["return_policy.txt"]
+    },
+    {
+        "id": "RAG-008",
+        "question": "How long does customer support take to review a return request?",
+        "expected_sources": ["return_policy.txt"]
+    },
+    {
+        "id": "RAG-009",
+        "question": "How long does standard delivery take after order confirmation?",
+        "expected_sources": ["shipping_policy.txt"]
+    },
+    {
+        "id": "RAG-010",
+        "question": "What is the minimum order amount for free shipping?",
+        "expected_sources": ["shipping_policy.txt"]
+    },
+    {
+        "id": "RAG-011",
+        "question": "Is express delivery available?",
+        "expected_sources": ["shipping_policy.txt"]
+    },
+    {
+        "id": "RAG-012",
+        "question": "What happens if I am unavailable during delivery?",
+        "expected_sources": ["shipping_policy.txt"]
+    },
+    {
+        "id": "RAG-013",
+        "question": "What is the initial response time for customer support?",
+        "expected_sources": ["support_faq.txt"]
+    },
+    {
+        "id": "RAG-014",
+        "question": "How can I check the current status of my support ticket?",
+        "expected_sources": ["support_faq.txt"]
+    },
+    {
+        "id": "RAG-015",
+        "question": "What is the manufacturer warranty period for eligible laptops?",
+        "expected_sources": ["support_faq.txt"]
+    },
+    {
+        "id": "RAG-016",
+        "question": "How can I escalate an unresolved complaint?",
+        "expected_sources": ["support_faq.txt"]
+    },
+    {
+        "id": "RAG-017",
+        "question": "How soon should I report a damaged item and will shipping charges be refunded?",
+        "expected_sources": [
+            "return_policy.txt",
+            "refund_policy.txt"
+        ]
+    },
+    {
+        "id": "RAG-018",
+        "question": "How long does standard delivery take and how many days do I have to return a product?",
+        "expected_sources": [
+            "shipping_policy.txt",
+            "return_policy.txt"
+        ]
+    },
+    {
+        "id": "RAG-019",
+        "question": "How are cash on delivery refunds paid and can the AI assistant give final refund approval?",
+        "expected_sources": [
+            "refund_policy.txt",
+            "support_faq.txt"
+        ]
+    },
+    {
+        "id": "RAG-020",
+        "question": "What happens after a failed delivery and how quickly does customer support initially respond?",
+        "expected_sources": [
+            "shipping_policy.txt",
+            "support_faq.txt"
+        ]
+    }
+]
