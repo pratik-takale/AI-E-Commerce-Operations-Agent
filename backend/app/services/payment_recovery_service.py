@@ -131,3 +131,75 @@ def recover_expired_payments(
         "skipped": skipped,
         "failed": failed,
     }
+def recover_stale_gateway_creations(
+    db: Session,
+    limit: int = 100,
+) -> dict:
+
+    if not 1 <= limit <= 1000:
+        raise ValueError("Invalid recovery batch size")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        seconds=settings.GATEWAY_CREATION_STALE_SECONDS
+    )
+
+    try:
+        payments = (
+            db.query(Payment)
+            .filter(
+                Payment.payment_method
+                == PaymentMethod.RAZORPAY.value,
+
+                Payment.payment_status
+                == PaymentStatus.PENDING.value,
+
+                Payment.gateway_creation_state
+                == "creating",
+
+                Payment.gateway_creation_started_at.is_not(None),
+
+                Payment.gateway_creation_started_at <= cutoff,
+
+                Payment.razorpay_order_id.is_(None),
+
+                Payment.razorpay_payment_id.is_(None),
+            )
+            .order_by(Payment.id)
+            .limit(limit)
+            .populate_existing()
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+
+        marked_unknown = 0
+
+        for payment in payments:
+            payment.gateway_creation_state = "unknown"
+
+            payment.failure_reason = (
+                "Gateway creation exceeded the recovery timeout. "
+                "Manual reconciliation required."
+            )
+
+            marked_unknown += 1
+
+        db.commit()
+
+        logger.info(
+            "Stale gateway recovery completed: marked_unknown=%s",
+            marked_unknown,
+        )
+
+        return {
+            "checked": len(payments),
+            "marked_unknown": marked_unknown,
+        }
+
+    except Exception:
+        db.rollback()
+
+        logger.exception(
+            "Stale gateway recovery failed"
+        )
+
+        raise

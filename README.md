@@ -9,7 +9,9 @@
 ![Redis](https://img.shields.io/badge/Redis-Memory-DC382D?logo=redis)
 ![AI](https://img.shields.io/badge/AI-Multi--Agent-purple)
 ![RAG](https://img.shields.io/badge/RAG-Enabled-orange)
-![Tests](https://img.shields.io/badge/Reported_Tests-288_Passed-brightgreen)
+![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-5C5CFF)
+![Verified Tests](https://img.shields.io/badge/Verified_CI-345_tests_per_engine-brightgreen)
+![CI](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent/actions/workflows/ci.yml/badge.svg?branch=main)
 ![Deployment](https://img.shields.io/badge/Deployment-Portfolio_Demo-blue)
 
 ## Project Overview
@@ -20,7 +22,7 @@ The platform integrates Generative AI, Agentic AI, Large Language Models (LLMs),
 
 Customers can discover products, receive personalized recommendations, check inventory, track orders, request returns, raise support tickets, and retrieve payment information through a conversational AI assistant.
 
-The system combines AI-driven decision-making with structured business rules, transactional REST APIs, database-backed information, and secure customer workflows.
+The system combines AI-assisted interpretation with structured business rules, transactional REST APIs, database-backed information, and secure customer workflows. Its chat pipeline supports both a deterministic legacy orchestrator and a LangGraph StateGraph engine, selected by configuration. Sensitive actions require authorization and explicit confirmation rather than unrestricted LLM execution.
 
 Developed as part of a six-month AI Engineering internship at Code Spyder Pvt. Ltd.
 
@@ -35,23 +37,26 @@ Developed as part of a six-month AI Engineering internship at Code Spyder Pvt. L
 | GitHub Repository         | [Source Code](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent)            |
 | CI/CD Pipeline            | [GitHub Actions](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent/actions) |
 
-> This application is a portfolio demonstration using fictional catalog data and Razorpay test-mode payments. Free-tier hosting may introduce initial cold-start delays.
+> This application is a portfolio demonstration using fictional catalog data and Razorpay test-mode payments. Free-tier hosting may introduce initial cold-start delays. The improvement branch has been verified in CI and locally with Docker; the newest live deployment must still be checked against the release commit.
 
 ---
 
 ## Project Highlights
 
-| Metric                      | Details                                    |
-| --------------------------- | ------------------------------------------ |
-| Specialized AI Agents       | 5                                          |
-| Automated Backend Tests     | 288 passed in the reported development run |
-| Vector Embedding Dimensions | 384                                        |
-| AI Architecture             | Multi-Agent Orchestration                  |
-| Knowledge Retrieval         | RAG with pgvector                          |
-| Conversation State          | Redis                                      |
-| Payment Methods             | Razorpay Test Mode and COD                 |
-| Application Interfaces      | Customer Storefront and Admin Dashboard    |
-| Deployment Platforms        | Render and Vercel                          |
+| Metric                      | Details                                                |
+| --------------------------- | ------------------------------------------------------ |
+| Specialized AI Agents       | 5                                                      |
+| Automated Backend Tests     | 345 passing tests per engine in verified CI            |
+| Backend Code Coverage       | 40% verified CI baseline                               |
+| RAG Recall@4                | 97.50% on 20 curated questions                         |
+| Vector Embedding Dimensions | 384                                                    |
+| AI Architecture             | Legacy orchestration and LangGraph StateGraph          |
+| Human-in-the-Loop           | Durable approvals via PostgreSQL checkpoints and Redis |
+| Knowledge Retrieval         | RAG with pgvector                                      |
+| Conversation State          | Redis                                                  |
+| Payment Methods             | Razorpay Test Mode and COD                             |
+| Application Interfaces      | Customer Storefront and Admin Dashboard                |
+| Deployment Platforms        | Render and Vercel                                      |
 
 ---
 
@@ -76,7 +81,7 @@ TechNest AI addresses these challenges by providing a centralized conversational
 
 ## Multi-Agent AI Architecture
 
-The platform uses five specialized AI agents coordinated by a central orchestrator.
+The platform uses five specialized AI agents coordinated by a central orchestrator. The agents share the same repositories, business services, permission checks and response types under both supported orchestration engines.
 
 ### 1. Product Agent
 
@@ -160,11 +165,16 @@ flowchart TD
     UI --> API[FastAPI REST API]
 
     API --> AUTH[Authentication and Authorization]
-    API --> ORCH[AI Agent Orchestrator]
-
-    ORCH --> INTENT[Intent Classification]
-    INTENT --> LLM[Groq LLM]
-    ORCH --> MEM[Redis Conversation State]
+    API --> ROUTER[Orchestrator Engine Flag]
+    ROUTER --> LEGACY[Legacy Python Pipeline]
+    ROUTER --> GRAPH[LangGraph StateGraph]
+    LEGACY --> ORCH[Shared Agents and Services]
+    GRAPH --> ORCH
+    ORCH --> INTENT[Intent and Context]
+    INTENT --> LLM[Groq LLM Fallback]
+    ORCH --> MEM[Redis Conversation and Pending Actions]
+    GRAPH --> APPROVAL[Approval Graph: Interrupt and Resume]
+    APPROVAL --> CP[(PostgreSQL Checkpoints)]
 
     ORCH --> PA[Product Agent]
     ORCH --> IA[Inventory Agent]
@@ -196,23 +206,58 @@ flowchart TD
 
 ## AI Request Processing Workflow
 
+Select the orchestration engine with `ORCHESTRATOR_ENGINE=legacy` or `ORCHESTRATOR_ENGINE=langgraph`. The legacy engine remains the default, allowing a controlled rollout without replacing agent or service implementations.
+
+### LangGraph execution pipeline
+
+The diagram reflects the 12-node graph and its early-exit routes. Security checks, intent interpretation, product and order context, and agent execution remain explicit rather than relying on unrestricted LLM decisions.
+
 ```mermaid
 flowchart TD
-    A[Customer Message] --> B[Security and Input Validation]
-    B --> C[Query Normalization]
-    C --> D[Intent Classification]
-    D --> E[Conversation Context Retrieval]
-    E --> F[Agent Selection]
-    F --> G[Specialized Agent Execution]
-    G --> H[Database / RAG Retrieval]
-    H --> I[Business Rule Validation]
-    I --> J[Customer-Friendly Response]
-    J --> K[Conversation Context Update]
+    START([Start]) --> SG[security_guard]
+    SG --> CP[check_pending]
+    CP --> SO[social]
+    SO --> UN[understand]
+    UN --> BG[brand_guard]
+    BG --> GU[guidance]
+    GU --> OC[order_context]
+    OC --> PF[product_flow]
+    PF --> LF[llm_fallback]
+    LF --> PM[payment_memory]
+    PM --> EX[execute]
+    PM --> UK[unknown_reply]
+    EX --> END([End])
+    UK --> END
+    SG -. blocked .-> END
+    CP -. resolved .-> END
+    SO -. social reply .-> END
+    BG -. guarded .-> END
+    GU -. guidance reply .-> END
+    OC -. resolved .-> END
 ```
 
-The orchestrator combines deterministic intent classification, LLM-assisted interpretation, product resolution, conversation context and specialized agent execution.
+See the generated [orchestrator graph](docs/ORCHESTRATOR_GRAPH.mmd) and [architecture documentation](docs/ARCHITECTURE.md).
 
-Write operations are controlled by application-level validation rather than unrestricted LLM execution.
+### Durable human-in-the-loop approvals
+
+Sensitive chat actions use an approval graph with LangGraph's `interrupt()` and `Command(resume=...)`. PostgreSQL stores persistent checkpoints, and Redis stores expiring, user-scoped pending actions.
+
+```mermaid
+flowchart TD
+    A[Requested business action] --> B[Validate permission and business rules]
+    B --> C[Create approval checkpoint]
+    C --> D[Wait for user confirmation]
+    D --> E{User decision}
+    E -->|Confirm| F[Atomically claim pending action]
+    F --> G[Resume approval graph]
+    G --> H[Revalidate and execute through business service]
+    E -->|Decline| I[Resume or discard approval]
+    E -->|Expired| J[Do not execute action]
+    H --> K[Discard completed checkpoint]
+    I --> K
+```
+
+Action IDs and atomic Redis claims prevent stale approval requests from consuming replacement actions and reduce duplicate execution risk. This is not a claim of end-to-end exactly-once delivery across external services. Missing approval checkpoints fail closed. Expired checkpoint maintenance is a separate operational concern.
 
 ---
 
@@ -257,8 +302,33 @@ flowchart LR
 | Indexing            | HNSW                                  |
 | Response Generation | Groq LLM                              |
 | Fallback            | Extractive responses and built-in FAQ |
+| Default top K       | 4                                     |
+| Minimum similarity  | 0.5                                   |
 
 The system supports document ingestion, semantic retrieval, source references, and fallback responses when relevant policy information cannot be found.
+
+### Measured RAG retrieval performance
+
+A curated 20-question dataset includes 16 single-source questions and four multi-source questions. Five indexed files represent four logical policy sources because equivalent shipping PDF and TXT files are normalized during evaluation.
+
+| Metric                  |      K=2 |      K=4 |      K=6 |
+| ----------------------- | -------: | -------: | -------: |
+| Recall                  |   95.00% |   97.50% |  100.00% |
+| Precision               |   85.00% |   60.00% |   40.83% |
+| Hit rate                |  100.00% |  100.00% |  100.00% |
+| MRR                     |   1.0000 |   1.0000 |   1.0000 |
+| Mean retrieval latency  | 18.74 ms | 16.64 ms | 17.37 ms |
+| Fully matched questions |    18/20 |    19/20 |    20/20 |
+
+Top K=4 is retained as a practical balance between source coverage and unnecessary context. These results measure warm local retrieval and source-label relevance; repeated chunks can inflate precision. They do not measure end-to-end answer correctness, cold-start time or production-scale performance.
+
+Reproduce the evaluation from `backend` after indexing the demo policies:
+
+```powershell
+python -m evaluation.evaluate_rag --top-k 4
+```
+
+See [RAG evaluation methodology and limitations](docs/RAG_EVALUATION.md).
 
 ---
 
@@ -274,7 +344,8 @@ Supported context includes:
 - Recent product recommendations.
 - Previously discussed order IDs.
 - Product availability follow-ups.
-- Pending action confirmations.
+- Pending action confirmations with expiring, user-scoped action IDs.
+- Durable approval state in PostgreSQL when the LangGraph engine is enabled.
 
 Example:
 
@@ -322,30 +393,32 @@ Advanced multi-turn preference collection and topic-change handling remain areas
 
 ## Technology Stack
 
-| Layer                   | Technologies                      |
-| ----------------------- | --------------------------------- |
-| Programming             | Python, JavaScript, SQL           |
-| Frontend                | React.js, Vite, HTML, CSS         |
-| Backend                 | FastAPI, REST APIs                |
-| ORM                     | SQLAlchemy                        |
-| Database                | PostgreSQL                        |
-| Database Migrations     | Alembic                           |
-| Cache and Memory        | Redis                             |
-| Artificial Intelligence | Generative AI, Agentic AI         |
-| LLM Integration         | Groq API                          |
-| Agent Architecture      | Custom Multi-Agent Orchestration  |
-| Intent Classification   | Rule-Based and LLM-Assisted       |
-| Knowledge Retrieval     | RAG                               |
-| Vector Database         | pgvector                          |
-| Embeddings              | FastEmbed, BAAI/bge-small-en-v1.5 |
-| Authentication          | JWT, Role-Based Access Control    |
-| Payments                | Razorpay Test Mode, COD           |
-| Testing                 | pytest, Postman                   |
-| Containerization        | Docker                            |
-| Version Control         | Git, GitHub                       |
-| CI/CD                   | GitHub Actions                    |
-| Backend Deployment      | Render                            |
-| Frontend Deployment     | Vercel                            |
+| Layer                   | Technologies                                              |
+| ----------------------- | --------------------------------------------------------- |
+| Programming             | Python, JavaScript, SQL                                   |
+| Frontend                | React.js, Vite, HTML, CSS                                 |
+| Backend                 | FastAPI, REST APIs                                        |
+| ORM                     | SQLAlchemy                                                |
+| Database                | PostgreSQL                                                |
+| Database Migrations     | Alembic                                                   |
+| Cache and Memory        | Redis                                                     |
+| Artificial Intelligence | Generative AI, Agentic AI                                 |
+| LLM Integration         | Groq API                                                  |
+| Agent Architecture      | LangGraph StateGraph and legacy multi-agent orchestration |
+| Approval Persistence    | LangGraph PostgreSQL checkpointer, Redis                  |
+| Intent Classification   | Rule-Based and LLM-Assisted                               |
+| Knowledge Retrieval     | RAG                                                       |
+| Vector Database         | pgvector                                                  |
+| Embeddings              | FastEmbed, BAAI/bge-small-en-v1.5                         |
+| Authentication          | JWT, Role-Based Access Control                            |
+| Payments                | Razorpay Test Mode, COD                                   |
+| Testing                 | pytest, pytest-cov, Ruff, Postman                         |
+| Observability           | Structured JSON logs, request IDs, agent monitoring       |
+| Containerization        | Docker                                                    |
+| Version Control         | Git, GitHub                                               |
+| CI/CD                   | GitHub Actions                                            |
+| Backend Deployment      | Render                                                    |
+| Frontend Deployment     | Vercel                                                    |
 
 ---
 
@@ -420,8 +493,6 @@ laptops, tablets, audio devices, wearables, and accessories.
 
 ---
 
----
-
 ### 7. Admin Dashboard — Centralized Operations Management
 
 TechNest AI provides a centralized admin dashboard
@@ -441,7 +512,7 @@ role-based administration interface.
 
 ---
 
-## Live Project
+## Live Project Links
 
 | Resource          | Link                                                                                 |
 | ----------------- | ------------------------------------------------------------------------------------ |
@@ -489,7 +560,8 @@ The application incorporates security controls for customer data and sensitive b
 - Customer ownership validation.
 - Protected administrative routes.
 - Input and schema validation.
-- API rate limiting.
+- Atomic Redis-backed rate limiting with retry information and fail-closed behavior when the rate limiter is unavailable.
+- Explicit trusted-proxy allowlist; forwarded headers are not trusted by default.
 - Sensitive request detection.
 - Confirmation for supported order actions.
 - Payment signature verification.
@@ -498,10 +570,12 @@ The application incorporates security controls for customer data and sensitive b
 - Payment and cancellation guards.
 - Read-only financial AI agent.
 - Agent execution timeout handling.
-- Structured agent execution logs.
+- Structured agent execution logs and HTTP request IDs with the `X-Request-ID` response header.
+- Stale gateway creation recovery to an `unknown` reconciliation state without blindly creating another gateway order.
+- Protected approval checkpoints and a maintenance preview for expired approvals.
 - Environment-based secret configuration.
 
-These controls demonstrate practical security design but do not constitute a comprehensive production security audit.
+These controls demonstrate practical security design but do not constitute a comprehensive production security audit. Real client IP handling requires a verified deployment-specific proxy allowlist; do not set a wildcard. Payment recovery and expired checkpoint maintenance require an appropriate operational schedule, monitoring and validation before automated production use.
 
 ---
 
@@ -514,11 +588,14 @@ AI-E-Commerce-Operations-Agent/
 │   ├── app/
 │   │   ├── agents/
 │   │   │   ├── orchestrator.py
+│   │   │   ├── graph_orchestrator.py
 │   │   │   ├── product_agent.py
 │   │   │   ├── inventory_agent.py
 │   │   │   ├── order_agent.py
 │   │   │   ├── support_agent.py
 │   │   │   └── payment_agent.py
+│   │   ├── graph/
+│   │   ├── middleware/
 │   │   ├── api/
 │   │   ├── models/
 │   │   ├── repositories/
@@ -526,9 +603,14 @@ AI-E-Commerce-Operations-Agent/
 │   │   ├── services/
 │   │   └── utils/
 │   ├── alembic/
+│   ├── evaluation/
+│   ├── scripts/
 │   ├── tests/
 │   ├── main.py
 │   ├── requirements.txt
+│   ├── requirements-dev.txt
+│   ├── ruff.toml
+│   ├── Dockerfile
 │   └── .env.example
 │
 ├── frontend/
@@ -546,6 +628,7 @@ AI-E-Commerce-Operations-Agent/
 ├── docs/
 ├── .github/
 │   └── workflows/
+├── docker-compose.yml
 ├── .gitignore
 └── README.md
 ```
@@ -585,8 +668,10 @@ python -m venv venv
 ```powershell
 cd backend
 
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 ```
+
+Use `requirements.txt` for runtime-only installations.
 
 ### 4. Configure Environment Variables
 
@@ -603,6 +688,10 @@ DATABASE_URL=your_database_url
 REDIS_URL=redis://localhost:6379/0
 SECRET_KEY=your_secure_random_secret
 GROQ_API_KEY=your_groq_api_key
+ORCHESTRATOR_ENGINE=legacy
+RAG_TOP_K=4
+RAG_MIN_SIMILARITY=0.5
+FORWARDED_ALLOW_IPS=
 
 RAZORPAY_ENABLED=false
 RAZORPAY_KEY_ID=
@@ -619,13 +708,15 @@ Never commit actual API keys, database passwords or secret credentials.
 Start PostgreSQL and Redis before running migrations.
 
 ```powershell
-alembic upgrade head
+python -m alembic upgrade head
+python -m scripts.setup_graph_checkpoints
 ```
 
 ### 6. Start Backend
 
 ```powershell
-python -m uvicorn main:app --reload
+$env:ORCHESTRATOR_ENGINE = "langgraph"
+python -m uvicorn main:app --reload --no-proxy-headers
 ```
 
 Backend:
@@ -656,17 +747,46 @@ http://localhost:5173
 
 Refer to the deployment documentation for administrator creation, demo catalog seeding, product indexing and knowledge document ingestion.
 
+### Alternative: Docker Compose
+
+From the repository root, ensure Docker Desktop is running and `backend/.env` exists with your local secret and optional LLM configuration. The Compose file uses its own local PostgreSQL and Redis service URLs.
+
+```powershell
+$env:ORCHESTRATOR_ENGINE = "langgraph"
+docker compose --env-file backend/.env up -d --build backend
+docker compose --env-file backend/.env ps
+docker compose --env-file backend/.env logs --tail 80 backend
+```
+
+The updated Docker startup runs database migrations and sets up LangGraph checkpoints before launching the API as a non-root user. Local Docker startup with the LangGraph engine was verified.
+
+```powershell
+curl.exe -i http://localhost:8000/health
+curl.exe -i http://localhost:8000/health/db
+curl.exe -i http://localhost:8000/health/redis
+```
+
+Preserve existing database volumes and secrets during upgrades. Do not run `docker compose down -v` against a database you need to keep.
+
 ---
 
 ## Testing and Quality Assurance
 
-### Reported Development Test Results
+### Verified CI baseline
 
-```text
-288 passed, 1 warning in 8.43s
-```
+The [verified CI run](https://github.com/pratik-takale/AI-E-Commerce-Operations-Agent/actions/runs/51567385909) on commit `ab0b3fe` completed successfully.
 
-The reported warning was an OpenTelemetry dependency deprecation warning.
+| Check                                      | Result               |
+| ------------------------------------------ | -------------------- |
+| Legacy engine                              | 345 passed in 4.81 s |
+| LangGraph engine                           | 345 passed in 7.61 s |
+| Backend statement coverage                 | 40% for each engine  |
+| Ruff critical lint rules                   | Passed               |
+| PostgreSQL migrations and checkpoint setup | Passed               |
+| Frontend production build                  | Passed               |
+| Test and coverage artifacts                | Uploaded             |
+
+The two engine jobs use isolated PostgreSQL/pgvector and Redis service containers. Coverage is a starting baseline, not a guarantee of correctness. New changes, including the checkpoint cleanup utility, must be verified on the final release commit.
 
 ### Testing Areas
 
@@ -681,7 +801,11 @@ The reported warning was an OpenTelemetry dependency deprecation warning.
 - Customer permissions.
 - Document parsing.
 - Support intent classification.
-- Payment-related workflows.
+- Payment-related workflows and stale recovery.
+- Graph dispatch, confirmation, decline and missing checkpoints.
+- Pending action isolation and stale-action protection.
+- Request ID middleware, proxy trust and Redis rate limiting.
+- RAG retrieval metric calculations.
 - Input validation.
 
 ### Run Backend Tests
@@ -689,13 +813,20 @@ The reported warning was an OpenTelemetry dependency deprecation warning.
 ```powershell
 cd backend
 
-python -m pytest -v
+$env:ORCHESTRATOR_ENGINE = "legacy"
+python -m pytest tests -q
+
+$env:ORCHESTRATOR_ENGINE = "langgraph"
+python -m pytest tests -q
+
+python -m pytest tests --cov=app --cov=evaluation --cov=main --cov-report=term-missing -q
 ```
 
 ### Run Dependency Checks
 
 ```powershell
 python -m pip check
+python -m ruff check app tests evaluation scripts main.py
 ```
 
 ### Build Frontend
@@ -708,7 +839,7 @@ npm ci
 npm run build
 ```
 
-The 288 passing tests represent a reported development milestone. Subsequent changes require a fresh regression test run.
+The 345-test result is a verified CI milestone, not a claim that later changes automatically pass. Re-run both engine jobs on the release commit and review the coverage reports.
 
 ---
 
@@ -716,48 +847,66 @@ The 288 passing tests represent a reported development milestone. Subsequent cha
 
 ```mermaid
 flowchart LR
-    A[Local Development] --> B[GitHub Repository]
-    B --> C[GitHub Actions]
-    C --> D[Backend Tests]
-    C --> E[Frontend Build]
-    D --> F[Render Backend]
-    E --> G[Vercel Frontend]
-    F --> H[(PostgreSQL)]
-    F --> I[(Redis)]
-    G --> J[Live Application]
-    F --> J
+    A[Improvement branch] --> B[GitHub Actions]
+    B --> C[Legacy: tests and coverage]
+    B --> D[LangGraph: tests and coverage]
+    B --> E[Frontend build]
+    C --> F{Review all checks}
+    D --> F
+    E --> F
+    F -->|Pass and approve| G[Merge to main]
+    G --> H[Render backend]
+    G --> I[Vercel frontend]
+    H --> J[(PostgreSQL)]
+    H --> K[(Redis)]
+    H --> L[Live smoke tests]
+    I --> L
 ```
 
-| Service                | Platform       |
-| ---------------------- | -------------- |
-| Frontend Hosting       | Vercel         |
-| Backend Hosting        | Render         |
-| Database               | PostgreSQL     |
-| Conversation State     | Redis          |
-| Source Control         | GitHub         |
-| Continuous Integration | GitHub Actions |
+| Service                        | Platform                                    |
+| ------------------------------ | ------------------------------------------- |
+| Frontend hosting               | Vercel                                      |
+| Backend hosting                | Render                                      |
+| Database and vectors           | PostgreSQL + pgvector                       |
+| Conversation and approval keys | Redis                                       |
+| Durable graph checkpoints      | PostgreSQL                                  |
+| CI                             | GitHub Actions matrix: legacy and LangGraph |
+| Test reports                   | pytest, coverage XML and HTML artifacts     |
 
-The project has previously been deployed to Render and Vercel.
+Feature-branch pushes run CI without changing a deployment configured for `main`. Review and merge only after tests pass; then verify deployed commit, environment settings, migrations, checkpoint setup and live smoke tests. The newest improvement release has not yet been confirmed on the live Render/Vercel endpoints.
 
-The latest release should be verified by matching the GitHub commit with both deployment versions and completing live application smoke tests.
+### Operational maintenance
+
+Stale Razorpay gateway creation records can be recovered with the administrator-protected recovery endpoint or the maintenance command below. Confirm the target database and permissions before applying changes:
+
+```powershell
+python -m scripts.recover_stale_gateway --apply --limit 100
+```
+
+The recovery job marks eligible stale creation attempts as `unknown` for reconciliation, not as successful payments or new gateway requests.
+
+The expired-approval checkpoint utility is intended for read-only preview by default. Before enabling deletion or unattended execution, validate candidate selection, Redis protection, deletion behavior and concurrency against an isolated test database. A scheduled Render cron job is optional; it is not enabled as part of the verified release baseline.
 
 ---
 
 ## Technical Challenges and Solutions
 
-| Challenge                             | Implemented Approach                              |
-| ------------------------------------- | ------------------------------------------------- |
-| Understanding customer requests       | Rule-based and LLM-assisted intent classification |
-| Managing multiple AI responsibilities | Specialized agents and central orchestration      |
-| Incorrect product recommendations     | Brand validation and structured catalog filtering |
-| AI-generated policy inaccuracies      | RAG with retrieved document sources               |
-| Maintaining conversational context    | Redis-based session state                         |
-| Duplicate payment requests            | Idempotency handling                              |
-| Unauthorized customer data access     | Ownership validation and role-based permissions   |
-| Sensitive AI operations               | Business-rule validation and action confirmation  |
-| Agent execution failures              | Timeout handling and execution monitoring         |
-| Robotic customer responses            | Customer-friendly response formatting             |
-| Deployment consistency                | GitHub Actions and database migrations            |
+| Challenge                             | Implemented Approach                                              |
+| ------------------------------------- | ----------------------------------------------------------------- |
+| Understanding customer requests       | Rule-based and LLM-assisted intent classification                 |
+| Managing multiple AI responsibilities | Specialized agents and central orchestration                      |
+| Incorrect product recommendations     | Brand validation and structured catalog filtering                 |
+| AI-generated policy inaccuracies      | RAG with retrieved document sources                               |
+| Maintaining conversational context    | Redis-based session state                                         |
+| Duplicate payment requests            | Idempotency handling                                              |
+| Unauthorized customer data access     | Ownership validation and role-based permissions                   |
+| Sensitive AI operations               | Business-rule validation, durable graph interruption and approval |
+| Lost approval workflow state          | PostgreSQL checkpoint persistence and Redis action claims         |
+| Uncertain payment gateway responses   | Stale-state recovery and reconciliation                           |
+| Unmeasured retrieval quality          | Curated RAG evaluation with recall, precision, MRR and latency    |
+| Agent execution failures              | Timeout handling and execution monitoring                         |
+| Robotic customer responses            | Customer-friendly response formatting                             |
+| Deployment consistency                | Dual-engine CI, database migrations and checkpoint setup          |
 
 ---
 
@@ -777,6 +926,11 @@ Current limitations include:
 - Shipping charges, delivery serviceability, return windows and pickup scheduling require further implementation or verification.
 - Free-tier hosting may introduce cold starts and resource limitations.
 - Comprehensive production security, load testing and operational resilience require further work.
+- The RAG benchmark is small and source-level; held-out, unanswerable and answer-quality evaluations remain future work.
+- Backend coverage is approximately 40% in the verified baseline; critical failure paths deserve further tests.
+- Automated payment recovery scheduling and unattended expired-checkpoint deletion have not been verified in production.
+- Deployment-specific trusted proxy configuration, metrics, alerting and disaster recovery require further validation.
+- Latest Render and Vercel deployment versions must be checked after release.
 
 ---
 
@@ -784,14 +938,16 @@ Current limitations include:
 
 Detailed technical documentation is available in the `docs` directory.
 
-| Document                                     | Description                                |
-| -------------------------------------------- | ------------------------------------------ |
-| [Architecture](docs/ARCHITECTURE.md)         | System design and component interactions   |
-| [AI Agents](docs/AI_AGENTS.md)               | Agent orchestration and RAG architecture   |
-| [API and Database](docs/API_AND_DATABASE.md) | REST APIs and database design              |
-| [Deployment](docs/DEPLOYMENT.md)             | Installation and deployment instructions   |
-| [Security](docs/SECURITY.md)                 | Security controls and limitations          |
-| [Testing](docs/TESTING.md)                   | Automated testing and release verification |
+| Document                                         | Description                                    |
+| ------------------------------------------------ | ---------------------------------------------- |
+| [Architecture](docs/ARCHITECTURE.md)             | System design and component interactions       |
+| [AI Agents](docs/AI_AGENTS.md)                   | Agent orchestration and RAG architecture       |
+| [API and Database](docs/API_AND_DATABASE.md)     | REST APIs and database design                  |
+| [Deployment](docs/DEPLOYMENT.md)                 | Installation and deployment instructions       |
+| [Security](docs/SECURITY.md)                     | Security controls and limitations              |
+| [Testing](docs/TESTING.md)                       | Automated testing and release verification     |
+| [RAG Evaluation](docs/RAG_EVALUATION.md)         | Measured retrieval performance and limitations |
+| [LangGraph Diagram](docs/ORCHESTRATOR_GRAPH.mmd) | Generated orchestration graph                  |
 
 ---
 
@@ -802,11 +958,14 @@ Detailed technical documentation is available in the `docs` directory.
 - Generative AI
 - Agentic AI
 - Multi-Agent Systems
+- LangGraph StateGraph and human-in-the-loop execution
+- Durable graph checkpointing
 - Large Language Model Integration
 - Retrieval-Augmented Generation
 - Prompt Engineering
 - Semantic Search
 - Vector Embeddings
+- RAG retrieval evaluation (Recall@K, Precision@K, MRR, latency)
 - Intent Classification
 - Conversation Context Management
 
@@ -818,7 +977,8 @@ Detailed technical documentation is available in the `docs` directory.
 - Full-Stack Development
 - Authentication and Authorization
 - Transaction Management
-- Automated Testing
+- Automated Testing and Code Coverage
+- Ruff linting
 - Error Handling and Debugging
 
 ### DevOps and Deployment
@@ -829,7 +989,7 @@ Detailed technical documentation is available in the `docs` directory.
 - CI/CD
 - Database Migrations
 - Cloud Deployment
-- Application Monitoring
+- Application Monitoring and Structured Logging
 
 ---
 

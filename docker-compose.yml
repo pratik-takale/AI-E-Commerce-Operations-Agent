@@ -34,6 +34,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY (32+ characters) in a .env file next to this compose file}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       RAZORPAY_ENABLED: "false"
+      ORCHESTRATOR_ENGINE: ${ORCHESTRATOR_ENGINE:-legacy}
     ports:
       - "8000:8000"
     depends_on:

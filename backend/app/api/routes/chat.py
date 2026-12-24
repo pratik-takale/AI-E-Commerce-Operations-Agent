@@ -1,6 +1,15 @@
 import logging
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status, BackgroundTasks
+from fastapi import (
+    APIRouter,
+    Depends,
+    Path,
+    Query,
+    Request,
+    Response,
+    status,
+    BackgroundTasks,
+)
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 import uuid
@@ -19,6 +28,7 @@ from app.schemas.chat import (
     MessagesOut,
     StepOut,
 )
+
 from app.services import response_language_service as response_language
 from app.services import agent_log_service, conversation_service, session_service
 from app.utils.conversation_memory import build_window
@@ -53,6 +63,7 @@ def _update_redis_memory(
 def send_message(
     body: ChatRequest,
     background: BackgroundTasks,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(rate_limit_user("chat", settings.CHAT_RATE_LIMIT_PER_MINUTE)),
 ):
@@ -68,7 +79,10 @@ def send_message(
         settings.CONTEXT_MAX_MESSAGE_CHARS,
     )
 
-    request_id = uuid.uuid4().hex
+    request_id = (
+    getattr(request.state, "request_id", None)
+    or uuid.uuid4().hex
+)
     started = time.perf_counter()
     try:
         result = orchestrator.handle_message(db, user, session_id, body.message, history)

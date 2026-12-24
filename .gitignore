@@ -20,3 +20,10 @@ venv/
 uploads/
 .cache/
 tests/.pytest_cache/
+# Test coverage artifacts
+.coverage
+.coverage.*
+htmlcov/
+htmlcov-*/
+coverage.xml
+coverage-*.xml

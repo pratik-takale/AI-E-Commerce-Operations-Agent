@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     PENDING_ACTION_TTL_SECONDS: int = 300
     MAX_PLAN_STEPS: int = 3
     MAX_CHAT_ORDER_QUANTITY: int = 10
+    ORCHESTRATOR_ENGINE: Literal["legacy", "langgraph"] = "legacy"
 
     # ---------- RAG: embeddings ----------
     RAG_ENABLED: bool = True
@@ -87,7 +88,8 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str | None = None
     RAZORPAY_WEBHOOK_SECRET: str | None = None
     PAYMENT_RESERVATION_TTL_SECONDS: int = 900
-
+    GATEWAY_CREATION_STALE_SECONDS: int = 900
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # ---------- CORS ----------
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 

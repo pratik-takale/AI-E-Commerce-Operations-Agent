@@ -27,4 +27,4 @@ USER appuser
 EXPOSE 8000
 
 # Run migrations, then start the API (entry point is main.py, not app/main.py)
-CMD ["sh", "-c", "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "alembic upgrade head && python -m scripts.setup_graph_checkpoints && exec python -m scripts.run_server"]
