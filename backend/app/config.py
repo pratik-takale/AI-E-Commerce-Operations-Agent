@@ -88,7 +88,8 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str | None = None
     RAZORPAY_WEBHOOK_SECRET: str | None = None
     PAYMENT_RESERVATION_TTL_SECONDS: int = 900
-
+    GATEWAY_CREATION_STALE_SECONDS: int = 900
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # ---------- CORS ----------
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 

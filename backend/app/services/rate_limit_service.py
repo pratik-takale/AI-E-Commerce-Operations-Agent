@@ -5,29 +5,75 @@ from fastapi import HTTPException
 
 from app.redis_client import get_redis
 
+
 logger = logging.getLogger(__name__)
 
 
-def enforce_rate_limit(scope: str, identifier: str, limit: int, window_seconds: int = 60) -> None:
-    """Fixed-window counter. Raises 429 when the identifier exceeds the limit."""
+RATE_LIMIT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+
+if ttl == -1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+    ttl = tonumber(ARGV[1])
+end
+
+return {count, ttl}
+"""
+
+
+def enforce_rate_limit(
+    scope: str,
+    identifier: str,
+    limit: int,
+    window_seconds: int = 60,
+) -> None:
+
+    """Atomic fixed-window rate limiter."""
+
+    if limit < 1 or window_seconds < 1:
+        raise ValueError(
+            "Rate limit and window must be positive"
+        )
+
     key = f"ratelimit:{scope}:{identifier}"
+
     try:
         client = get_redis()
-        pipe = client.pipeline()
-        pipe.incr(key)
-        pipe.ttl(key)
-        count, ttl = pipe.execute()
-        if ttl == -1:  # key exists without expiry (first hit): start the window
-            client.expire(key, window_seconds)
-            ttl = window_seconds
+
+        count, ttl = client.eval(
+            RATE_LIMIT_SCRIPT,
+            1,
+            key,
+            window_seconds,
+        )
+
     except redis.RedisError:
-        # Fail open: if Redis is down, do not block users
-        logger.warning("Redis unavailable, rate limiting skipped")
-        return
+        logger.warning(
+            "Redis unavailable, rate limiting failed"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "RATE_LIMIT_UNAVAILABLE",
+                "message": "Service temporarily unavailable. "
+                           "Please try again later.",
+            },
+            headers={
+                "Retry-After": "5"
+            },
+        )
 
     if count > limit:
         raise HTTPException(
             status_code=429,
-            detail={"code": "RATE_LIMITED", "message": "Too many requests. Please try again later."},
-            headers={"Retry-After": str(max(ttl, 1))},
+            detail={
+                "code": "RATE_LIMITED",
+                "message": "Too many requests. "
+                           "Please try again later.",
+            },
+            headers={
+                "Retry-After": str(max(ttl, 1))
+            },
         )

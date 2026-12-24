@@ -223,10 +223,17 @@ def create_gateway_checkout(
                 user_id,
             )
 
-            payment.gateway_creation_state = "unknown"
-            payment.failure_reason = (
-                "Gateway order creation could not be confirmed."
-            )
+            if (
+                payment.gateway_creation_state == "creating"
+                and payment.razorpay_order_id is None
+                and payment.razorpay_payment_id is None
+                and payment.payment_status == PaymentStatus.PENDING.value
+            ):
+                payment.gateway_creation_state = "unknown"
+
+                payment.failure_reason = (
+                                    "Gateway order creation could not be confirmed."
+    )
 
             db.commit()
 
@@ -249,19 +256,70 @@ def create_gateway_checkout(
             user_id,
         )
 
+        # Protect an existing reconciled gateway order
+        if payment.razorpay_order_id:
+            if payment.razorpay_order_id != gateway_order_id:
+                logger.warning(
+                    "Conflicting gateway result for payment %s",
+                    payment_id,
+                )
+
+                _fail(
+                    409,
+                    "GATEWAY_ORDER_CONFLICT",
+                    "Another gateway order is already linked. "
+                    "Contact support.",
+                )
+
+            if (
+                payment.gateway_creation_state != "created"
+                or order.status != OrderStatus.PENDING.value
+                or payment.payment_status != PaymentStatus.PENDING.value
+                or payment.razorpay_payment_id is not None
+                or Decimal(str(payment.amount)) != amount
+                or Decimal(str(order.total_amount)) != amount
+            ):
+                _fail(
+                    409,
+                    "INVALID_PAYMENT_STATE",
+                    "Payment requires further review.",
+                )
+
+            response = payment_service._checkout_response(
+                payment
+            )
+
+            db.commit()
+
+            return response
+
+        # Validate gateway creation state
+        if (
+            payment.gateway_creation_state not in ("creating", "unknown")
+            or payment.razorpay_payment_id is not None
+        ):
+            _fail(
+                409,
+                "INVALID_GATEWAY_STATE",
+                "Gateway creation requires reconciliation.",
+            )
+
+        # Save the gateway order ID
         payment.razorpay_order_id = gateway_order_id
         payment.gateway_creation_state = "created"
         payment.failure_reason = None
 
         db.flush()
 
+        # Revalidate order and payment state
         if (
             order.status != OrderStatus.PENDING.value
-            or payment.payment_status
-            != PaymentStatus.PENDING.value
+            or payment.payment_status != PaymentStatus.PENDING.value
+            or Decimal(str(payment.amount)) != amount
+            or Decimal(str(order.total_amount)) != amount
         ):
             payment.failure_reason = (
-                "Order changed during gateway creation. "
+                "Order or payment changed during gateway creation. "
                 "Manual reconciliation required."
             )
 
@@ -270,7 +328,7 @@ def create_gateway_checkout(
             _fail(
                 409,
                 "ORDER_STATE_CHANGED",
-                "Order state changed. Contact support.",
+                "Order or payment changed. Contact support.",
             )
 
         response = payment_service._checkout_response(

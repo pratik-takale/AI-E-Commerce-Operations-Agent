@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-
+from fastapi import Query
 from app.api.deps import get_current_user, rate_limit_user, require_admin
 from app.database import get_db
 from app.models import User
@@ -14,6 +14,7 @@ from app.schemas.payment import (
     PaymentVerifyOut,
     PaymentVerifyRequest,
 )
+from fastapi import APIRouter, Depends, Request, Query
 from app.schemas.refund import RefundOut, RefundRequest
 from app.services import (
     gateway_checkout_service,
@@ -307,4 +308,17 @@ def get_my_order_payments(
         db,
         order_id,
         user,
+    )
+@router.post(
+    "/recover-stale-gateway",
+    summary="Recover stale gateway creation states (admin)",
+)
+def recover_stale_gateway(
+    limit: int = Query(100, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return payment_recovery_service.recover_stale_gateway_creations(
+        db=db,
+        limit=limit,
     )

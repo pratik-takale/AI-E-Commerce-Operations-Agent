@@ -1,5 +1,9 @@
-from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, Request
+from app.middleware.request_context import (
+    RequestContextMiddleware,
+    unexpected_error_handler,
+)
 from fastapi.responses import JSONResponse, RedirectResponse
 from redis.exceptions import RedisError
 from sqlalchemy import text
@@ -11,11 +15,11 @@ from app.database import get_db
 from app.redis_client import get_redis
 import threading
 from contextlib import asynccontextmanager
-
+from app.middleware.request_context import RequestContextMiddleware
 from app.services import agent_log_service, embedding_service
 from fastapi.staticfiles import StaticFiles
 from app.services import image_service
-
+from app.utils.logging_config import configure_logging
 tags_metadata = [
     {"name": "Health", "description": "Check that the server, database and Redis are running"},
     {"name": "Auth", "description": "Registration, login and current user"},
@@ -30,6 +34,7 @@ tags_metadata = [
     "name": "Payments",
     "description": "Secure checkout and payment management",
 },
+
 ]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -39,6 +44,7 @@ async def lifespan(app: FastAPI):
             # Remove logs older than the retention period (runs in the background)
     threading.Thread(target=agent_log_service.purge_old, daemon=True).start()
     yield
+configure_logging(settings.LOG_LEVEL)
 app = FastAPI(lifespan=lifespan,
     title=settings.APP_NAME,
     description="AI-powered e-commerce operations platform with specialized agents. "
@@ -48,6 +54,7 @@ app = FastAPI(lifespan=lifespan,
     openapi_tags=tags_metadata,
     docs_url="/docs",
     redoc_url="/redoc",
+    
 )
 
 # Allow the React frontend to call this backend
@@ -57,6 +64,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
@@ -117,6 +125,11 @@ app.include_router(support.router, prefix=f"{PREFIX}/support", tags=["Support"])
 app.include_router(documents.router, prefix=f"{PREFIX}/documents", tags=["Documents"])
 app.include_router(admin.router, prefix=f"{PREFIX}/admin", tags=["Admin"])
 app.include_router(monitoring.router, prefix=f"{PREFIX}/admin/monitoring", tags=["Admin"])
+app.add_middleware(RequestContextMiddleware)
+app.add_exception_handler(
+    Exception,
+    unexpected_error_handler,
+)
 app.include_router(
     payments.router,
     prefix=f"{PREFIX}/payments",
