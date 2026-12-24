@@ -27,4 +27,4 @@ USER appuser
 EXPOSE 8000
 
 # Run migrations, then start the API (entry point is main.py, not app/main.py)
-CMD ["sh", "-c", "alembic upgrade head && exec python -m scripts.run_server"]
+CMD ["sh", "-c", "alembic upgrade head && python -m scripts.setup_graph_checkpoints && exec python -m scripts.run_server"]
